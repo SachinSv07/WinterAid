@@ -1,3 +1,4 @@
+
 export type ShelterStatus = 'Active' | 'At Capacity' | 'Closed'
 export type Priority = 'Critical' | 'High' | 'Medium' | 'Low'
 export type ItemType = 'Blankets' | 'Winter Jackets' | 'Food Kits' | 'Medical Kits' | 'Sleeping Bags'
@@ -8,9 +9,18 @@ export type DeliveryStatus = 'Awaiting Assignment' | 'Assigned' | 'In Progress' 
 export type RecStatus = 'Pending' | 'Approved' | 'Modified' | 'Rejected'
 export type ActivityType = 'Donation' | 'Request' | 'Allocation' | 'Delivery' | 'Volunteer' | 'Inventory' | 'System'
 export type StockStatus = 'Critical' | 'Low' | 'Healthy'
+
 export type PageKey =
-  | 'overview' | 'shelters' | 'requests' | 'inventory'
-  | 'allocation' | 'volunteers' | 'deliveries' | 'activity' | 'settings'
+  | 'overview'
+  | 'shelters'
+  | 'requests'
+  | 'inventory'
+  | 'allocation'
+  | 'assistant'
+  | 'volunteers'
+  | 'deliveries'
+  | 'activity'
+  | 'settings'
 
 export interface Shelter {
   id: string
@@ -66,7 +76,10 @@ export interface Volunteer {
   completedDeliveries: number
 }
 
-export interface LineItem { item: ItemType; qty: number }
+export interface LineItem {
+  item: ItemType
+  qty: number
+}
 
 export interface Delivery {
   id: string
@@ -88,7 +101,11 @@ export interface Allocation {
   date: string
 }
 
-export interface Need { item: ItemType; qty: number; requestId: string }
+export interface Need {
+  item: ItemType
+  qty: number
+  requestId: string
+}
 
 export interface Recommendation {
   id: string

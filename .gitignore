@@ -5,3 +5,6 @@ backend/shelters/function.zip
 .env
 .env.*
 !.env.example
+agent-venv/
+__pycache__/
+*.pyc
