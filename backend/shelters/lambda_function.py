@@ -718,6 +718,162 @@ def build_request_allocations(shelter_id, request_ids, item_totals):
 
 
 # ============================================================
+# VOLUNTEERS
+# ============================================================
+
+ACTIVE_DELIVERY_STATUSES = [
+    "Assigned",
+    "In Progress",
+    "Delayed"
+]
+
+
+def get_volunteers():
+    volunteers = get_all_items(volunteers_table)
+
+    for volunteer in volunteers:
+        volunteer["id"] = (
+            volunteer.get("id")
+            or volunteer.get("volunteerId")
+        )
+
+    volunteers.sort(
+        key=lambda volunteer: volunteer.get("name", "").lower()
+    )
+
+    return response(200, {
+        "success": True,
+        "count": len(volunteers),
+        "volunteers": volunteers
+    })
+
+
+def update_volunteer_availability(event):
+    try:
+        data = parse_body(event)
+
+        if not data:
+            return response(400, {
+                "success": False,
+                "error": "Request body is required"
+            })
+
+        volunteer_id = str(
+            data.get("volunteerId") or ""
+        ).strip()
+
+        availability = str(
+            data.get("availability") or ""
+        ).strip()
+
+        if not volunteer_id:
+            return response(400, {
+                "success": False,
+                "error": "Volunteer ID is required"
+            })
+
+        if availability not in ["Available", "Unavailable"]:
+            return response(400, {
+                "success": False,
+                "error": "Availability must be Available or Unavailable"
+            })
+
+        result = volunteers_table.get_item(
+            Key={"volunteerId": volunteer_id},
+            ConsistentRead=True
+        )
+
+        volunteer = result.get("Item")
+
+        if not volunteer:
+            return response(404, {
+                "success": False,
+                "error": "Volunteer not found"
+            })
+
+        active_deliveries = [
+            delivery
+            for delivery in get_all_items(deliveries_table)
+            if delivery.get("volunteerId") == volunteer_id
+            and delivery.get("status") in ACTIVE_DELIVERY_STATUSES
+        ]
+
+        if active_deliveries:
+            return response(409, {
+                "success": False,
+                "error": (
+                    "This volunteer has active deliveries. "
+                    "Complete or reassign them before changing availability."
+                )
+            })
+
+        current_availability = volunteer.get("availability")
+
+        if current_availability == availability:
+            volunteer["id"] = volunteer.get("id") or volunteer_id
+
+            return response(200, {
+                "success": True,
+                "message": "Availability is already set to this value",
+                "volunteer": volunteer
+            })
+
+        volunteers_table.update_item(
+            Key={"volunteerId": volunteer_id},
+            UpdateExpression="SET #availability = :newAvailability",
+            ConditionExpression="#availability = :oldAvailability",
+            ExpressionAttributeNames={
+                "#availability": "availability"
+            },
+            ExpressionAttributeValues={
+                ":newAvailability": availability,
+                ":oldAvailability": current_availability
+            }
+        )
+
+        updated_result = volunteers_table.get_item(
+            Key={"volunteerId": volunteer_id},
+            ConsistentRead=True
+        )
+
+        updated_volunteer = updated_result.get("Item", {})
+        updated_volunteer["id"] = (
+            updated_volunteer.get("id") or volunteer_id
+        )
+
+        return response(200, {
+            "success": True,
+            "message": "Volunteer availability updated successfully",
+            "volunteer": updated_volunteer
+        })
+
+    except ClientError as error:
+        print(f"Volunteer update DynamoDB error: {error}")
+
+        if get_error_code(error) == "ConditionalCheckFailedException":
+            return response(409, {
+                "success": False,
+                "error": (
+                    "Volunteer availability changed elsewhere. "
+                    "Refresh and try again."
+                )
+            })
+
+        return response(500, {
+            "success": False,
+            "error": "Unable to update volunteer availability"
+        })
+
+    except Exception as error:
+        print(f"Unexpected volunteer error: {error}")
+
+        return response(500, {
+            "success": False,
+            "error": "An unexpected error occurred"
+        })
+
+
+# ============================================================
 # DELIVERIES - GET
 # ============================================================
 
@@ -740,6 +896,7 @@ def get_deliveries():
 # DELIVERIES - CREATE
 # ============================================================
 
+
 def create_delivery(event):
     try:
         data = parse_body(event)
@@ -754,6 +911,7 @@ def create_delivery(event):
         scheduled_date = str(
             data.get("scheduledDate") or ""
         ).strip()
+
         items = data.get("items")
 
         if not shelter_id or not scheduled_date:
@@ -766,6 +924,51 @@ def create_delivery(event):
             return response(400, {
                 "success": False,
                 "error": "At least one delivery item is required"
+            })
+
+        # Use the recommendation's stable ID when supplied.
+        # This prevents repeated approval from creating duplicate deliveries.
+        supplied_delivery_id = data.get("deliveryId")
+
+        if supplied_delivery_id is not None:
+            delivery_id = str(supplied_delivery_id).strip()
+
+            if (
+                not delivery_id
+                or len(delivery_id) > 128
+                or not delivery_id.startswith("DEL-")
+            ):
+                return response(400, {
+                    "success": False,
+                    "error": "Invalid delivery ID"
+                })
+        else:
+            delivery_id = f"DEL-{uuid.uuid4().hex[:8].upper()}"
+
+        allocation_id = data.get("allocationId")
+
+        if allocation_id is not None:
+            allocation_id = str(allocation_id).strip()
+
+            if not allocation_id or len(allocation_id) > 128:
+                return response(400, {
+                    "success": False,
+                    "error": "Invalid allocation ID"
+                })
+
+        # Reject duplicate IDs before doing any allocation work.
+        existing_delivery = deliveries_table.get_item(
+            Key={"deliveryId": delivery_id},
+            ConsistentRead=True
+        ).get("Item")
+
+        if existing_delivery:
+            return response(409, {
+                "success": False,
+                "error": (
+                    f"Delivery {delivery_id} already exists. "
+                    "Refresh the page to see the existing delivery."
+                )
             })
 
         shelter_result = shelters_table.get_item(
@@ -799,7 +1002,9 @@ def create_delivery(event):
             if not valid_positive_integer(quantity):
                 return response(400, {
                     "success": False,
-                    "error": "Item quantity must be a positive whole number"
+                    "error": (
+                        "Item quantity must be a positive whole number"
+                    )
                 })
 
             validated_items.append({
@@ -817,11 +1022,16 @@ def create_delivery(event):
                 "error": "Request IDs must be a list"
             })
 
+        # Remove duplicate request IDs while preserving their order.
+        request_ids = list(dict.fromkeys(
+            str(request_id).strip()
+            for request_id in request_ids
+            if str(request_id).strip()
+        ))
+
         volunteer_id = str(
             data.get("volunteerId") or ""
         ).strip()
-
-        volunteer = None
 
         if volunteer_id:
             volunteer_result = volunteers_table.get_item(
@@ -842,9 +1052,7 @@ def create_delivery(event):
                     "error": "Selected volunteer is not available"
                 })
 
-        # Read inventory and validate stock before transaction.
-        inventory_records = {}
-
+        # Validate stock before attempting the transaction.
         for item, quantity in item_totals.items():
             result = inventory_table.get_item(
                 Key={"item": item}
@@ -869,8 +1077,7 @@ def create_delivery(event):
                     )
                 })
 
-            inventory_records[item] = inventory
-
+        # Distribute the requested quantities across linked requests.
         request_allocations, request_updates = (
             build_request_allocations(
                 shelter_id,
@@ -878,8 +1085,6 @@ def create_delivery(event):
                 item_totals
             )
         )
-
-        delivery_id = f"DEL-{uuid.uuid4().hex[:8].upper()}"
 
         status = (
             "Assigned" if volunteer_id
@@ -894,17 +1099,17 @@ def create_delivery(event):
             "items": validated_items,
             "scheduledDate": scheduled_date,
             "status": status,
-            "requestIds": list(dict.fromkeys(request_ids)),
+            "requestIds": request_ids,
             "requestAllocations": request_allocations,
             "createdAt": now_iso()
         }
 
-        if data.get("allocationId"):
-            delivery["allocationId"] = str(data["allocationId"])
+        if allocation_id:
+            delivery["allocationId"] = allocation_id
 
         transactions = []
 
-        # Reserve inventory: available decreases, allocated increases.
+        # Reserve inventory.
         for item, quantity in item_totals.items():
             transactions.append({
                 "Update": {
@@ -926,7 +1131,7 @@ def create_delivery(event):
                 }
             })
 
-        # Increase request allocated quantities.
+        # Update linked request quantities.
         for update in request_updates:
             transactions.append({
                 "Update": {
@@ -938,7 +1143,9 @@ def create_delivery(event):
                         "SET #qtyAllocated = :newAllocated, "
                         "#status = :status"
                     ),
-                    "ConditionExpression": "#qtyAllocated = :oldAllocated",
+                    "ConditionExpression": (
+                        "#qtyAllocated = :oldAllocated"
+                    ),
                     "ExpressionAttributeNames": {
                         "#qtyAllocated": "qtyAllocated",
                         "#status": "status"
@@ -951,7 +1158,7 @@ def create_delivery(event):
                 }
             })
 
-        # Assign volunteer as part of the same transaction.
+        # Reserve volunteer if one was selected.
         if volunteer_id:
             transactions.append({
                 "Update": {
@@ -959,8 +1166,12 @@ def create_delivery(event):
                     "Key": serialize_map({
                         "volunteerId": volunteer_id
                     }),
-                    "UpdateExpression": "SET #availability = :assigned",
-                    "ConditionExpression": "#availability = :available",
+                    "UpdateExpression": (
+                        "SET #availability = :assigned"
+                    ),
+                    "ConditionExpression": (
+                        "#availability = :available"
+                    ),
                     "ExpressionAttributeNames": {
                         "#availability": "availability"
                     },
@@ -971,11 +1182,15 @@ def create_delivery(event):
                 }
             })
 
+        # The conditional Put is the final duplicate-protection layer.
+        # Even two simultaneous requests with the same ID cannot both succeed.
         transactions.append({
             "Put": {
                 "TableName": "WinterAid_Deliveries",
                 "Item": serialize_map(delivery),
-                "ConditionExpression": "attribute_not_exists(deliveryId)"
+                "ConditionExpression": (
+                    "attribute_not_exists(deliveryId)"
+                )
             }
         })
 
@@ -985,7 +1200,9 @@ def create_delivery(event):
 
         return response(201, {
             "success": True,
-            "message": "Delivery created and inventory reserved successfully",
+            "message": (
+                "Delivery created and inventory reserved successfully"
+            ),
             "delivery": delivery
         })
 
@@ -1002,8 +1219,10 @@ def create_delivery(event):
             return response(409, {
                 "success": False,
                 "error": (
-                    "Delivery could not be created. Stock or volunteer "
-                    "availability may have changed. Refresh and try again."
+                    "Delivery could not be created. "
+                    "It may already exist, or stock, request quantities "
+                    "or volunteer availability may have changed. "
+                    "Refresh and try again."
                 )
             })
 
@@ -1019,7 +1238,6 @@ def create_delivery(event):
             "success": False,
             "error": "An unexpected error occurred"
         })
-
 
 # ============================================================
 # DELIVERIES - UPDATE
@@ -1080,7 +1298,11 @@ def update_delivery(event):
                     "error": "Volunteer ID cannot be empty"
                 })
 
-        new_status = requested_status or current_status
+        new_status = requested_status or (
+            "Assigned"
+            if new_volunteer and current_status == "Awaiting Assignment"
+            else current_status
+        )
 
         if new_status not in ALLOWED_DELIVERY_STATUSES:
             return response(400, {
@@ -1432,6 +1654,7 @@ def update_delivery(event):
 # MAIN ROUTER
 # ============================================================
 
+
 def lambda_handler(event, context):
     try:
         method = (
@@ -1465,6 +1688,12 @@ def lambda_handler(event, context):
         elif path == "/inventory":
             if method == "GET":
                 return get_inventory()
+
+        elif path == "/volunteers":
+            if method == "GET":
+                return get_volunteers()
+            if method == "PATCH":
+                return update_volunteer_availability(event)
 
         elif path == "/deliveries":
             if method == "GET":

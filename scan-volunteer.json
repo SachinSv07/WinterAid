@@ -1,0 +1,9 @@
+{
+  "TableName": "WinterAid_Volunteers",
+  "FilterExpression": "volunteerId = :id",
+  "ExpressionAttributeValues": {
+    ":id": {
+      "S": "V-01"
+    }
+  }
+}

@@ -35,6 +35,8 @@ import {
   getDonations,
   getInventory,
   getDeliveries,
+  getVolunteers,
+  updateVolunteerAvailability,
   createDelivery as createDeliveryApi,
   updateDelivery as updateDeliveryApi,
   verifyDonation as verifyDonationApi,
@@ -64,6 +66,8 @@ interface CreateDeliveryInput {
   items: LineItem[]
   scheduledDate: string
   requestIds: string[]
+  allocationId?: string
+  deliveryId?: string
 }
 
 interface Actions {
@@ -86,10 +90,12 @@ interface Actions {
 
   verifyDonation: (id: string) => Promise<ActionResult>
 
+  generateRecommendations: () => ActionResult
+
   approveRecommendation: (
     id: string,
     qtys?: LineItem[]
-  ) => ActionResult
+  ) => Promise<ActionResult>
 
   rejectRecommendation: (id: string) => ActionResult
 
@@ -110,7 +116,7 @@ interface Actions {
   setVolunteerAvailability: (
     id: string,
     availability: Availability
-  ) => ActionResult
+  ) => Promise<ActionResult>
 }
 
 interface Ctx extends Actions {
@@ -146,19 +152,18 @@ export function AppProvider({
 }) {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [page, setPage] = useState<PageKey>('overview')
-
   const toast = useToast()
 
   const ref = useRef(state)
   ref.current = state
 
-  // Load AWS data independently.
+  // Load the latest data from AWS, including volunteers.
   useEffect(() => {
     let cancelled = false
 
     const loadData = async function <T>(
       fetchData: () => Promise<T>,
-      updateState: (currentState: AppState, data: T) => AppState,
+      updateState: (current: AppState, data: T) => AppState,
       errorMessage: string
     ) {
       try {
@@ -175,13 +180,8 @@ export function AppProvider({
         })
 
         const at = Date.now()
-
         ref.current = loadRule(ref.current, at).state
-
-        dispatch({
-          rule: loadRule,
-          at,
-        })
+        dispatch({ rule: loadRule, at })
       } catch (error) {
         console.error(errorMessage, error)
 
@@ -193,47 +193,38 @@ export function AppProvider({
 
     loadData(
       getShelters,
-      (currentState, shelters) => ({
-        ...currentState,
-        shelters,
-      }),
+      (current, shelters) => ({ ...current, shelters }),
       'Could not load shelters from AWS'
     )
 
     loadData(
       getRequests,
-      (currentState, requests) => ({
-        ...currentState,
-        requests,
-      }),
+      (current, requests) => ({ ...current, requests }),
       'Could not load requests from AWS'
     )
 
     loadData(
       getDonations,
-      (currentState, donations) => ({
-        ...currentState,
-        donations,
-      }),
+      (current, donations) => ({ ...current, donations }),
       'Could not load donations from AWS'
     )
 
     loadData(
       getInventory,
-      (currentState, inventory) => ({
-        ...currentState,
-        inventory,
-      }),
+      (current, inventory) => ({ ...current, inventory }),
       'Could not load inventory from AWS'
     )
 
     loadData(
       getDeliveries,
-      (currentState, deliveries) => ({
-        ...currentState,
-        deliveries,
-      }),
+      (current, deliveries) => ({ ...current, deliveries }),
       'Could not load deliveries from AWS'
+    )
+
+    loadData(
+      getVolunteers,
+      (current, volunteers) => ({ ...current, volunteers }),
+      'Could not load volunteers from AWS'
     )
 
     return () => {
@@ -259,103 +250,15 @@ export function AppProvider({
       return output.result
     }
 
-    // Create delivery and save it to AWS first.
-    const addDelivery = async (
-      input: CreateDeliveryInput
-    ): Promise<ActionResult> => {
+    // Refresh volunteer records without making a successful
+    // backend operation appear to have failed if GET fails.
+    const refreshVolunteers = async () => {
       try {
-        const delivery = await createDeliveryApi(input)
-        const at = Date.now()
-
-        const addRule: rules.Rule = (currentState) => ({
-          state: {
-            ...currentState,
-            deliveries: [
-              delivery,
-              ...currentState.deliveries.filter(
-                (item) => item.id !== delivery.id
-              ),
-            ],
-            activity: [
-              {
-                id: `A-${at}-${currentState.activity.length}`,
-                timestamp: new Date(at).toISOString(),
-                type: 'Delivery',
-                actor: 'Coordinator',
-                description: `Created delivery ${delivery.id} for shelter ${delivery.shelterId}`,
-              },
-              ...currentState.activity,
-            ],
-          },
-          result: {
-            ok: true,
-            message: 'Delivery created successfully',
-            id: delivery.id,
-          },
-        })
-
-        const output = addRule(ref.current, at)
-
-        ref.current = output.state
-        dispatch({ rule: addRule, at })
-
-        toast(output.result.message, 'success')
-        return output.result
+        const volunteers = await getVolunteers()
+        return volunteers
       } catch (error) {
-        console.error('Failed to create delivery:', error)
-
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to create delivery'
-
-        toast(message, 'error')
-        return { ok: false, message }
-      }
-    }
-
-    // Run a local business rule only after AWS confirms the operation.
-    const persistDeliveryAction = async (
-      rule: rules.Rule,
-      saveToAws: () => Promise<unknown>
-    ): Promise<ActionResult> => {
-      const at = Date.now()
-
-      const validation = rule(ref.current, at)
-
-      if (!validation.result.ok) {
-        toast(validation.result.message, 'error')
-        return validation.result
-      }
-
-      try {
-        await saveToAws()
-
-        const output = rule(ref.current, at)
-
-        if (!output.result.ok) {
-          toast(
-            'AWS was updated, but local state could not be updated. Refresh the page.',
-            'error'
-          )
-          return output.result
-        }
-
-        ref.current = output.state
-        dispatch({ rule, at })
-
-        toast(output.result.message, 'success')
-        return output.result
-      } catch (error) {
-        console.error('Delivery update failed:', error)
-
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Failed to update delivery in AWS'
-
-        toast(message, 'error')
-        return { ok: false, message }
+        console.error('Could not refresh volunteers:', error)
+        return null
       }
     }
 
@@ -366,24 +269,24 @@ export function AppProvider({
         const shelter = await createShelter(input)
         const at = Date.now()
 
-        const addRule: rules.Rule = (currentState) => ({
+        const addRule: rules.Rule = (current) => ({
           state: {
-            ...currentState,
+            ...current,
             shelters: [
               shelter,
-              ...currentState.shelters.filter(
+              ...current.shelters.filter(
                 (item) => item.id !== shelter.id
               ),
             ],
             activity: [
               {
-                id: `A-${at}-${currentState.activity.length}`,
+                id: `A-${at}-${current.activity.length}`,
                 timestamp: new Date(at).toISOString(),
                 type: 'System',
                 actor: 'Coordinator',
                 description: `Added shelter ${shelter.name}`,
               },
-              ...currentState.activity,
+              ...current.activity,
             ],
           },
           result: {
@@ -394,15 +297,12 @@ export function AppProvider({
         })
 
         const output = addRule(ref.current, at)
-
         ref.current = output.state
         dispatch({ rule: addRule, at })
-
         toast(output.result.message, 'success')
+
         return output.result
       } catch (error) {
-        console.error('Failed to create shelter:', error)
-
         const message =
           error instanceof Error
             ? error.message
@@ -427,24 +327,24 @@ export function AppProvider({
 
         const at = Date.now()
 
-        const addRule: rules.Rule = (currentState) => ({
+        const addRule: rules.Rule = (current) => ({
           state: {
-            ...currentState,
+            ...current,
             requests: [
               request,
-              ...currentState.requests.filter(
+              ...current.requests.filter(
                 (item) => item.id !== request.id
               ),
             ],
             activity: [
               {
-                id: `A-${at}-${currentState.activity.length}`,
+                id: `A-${at}-${current.activity.length}`,
                 timestamp: new Date(at).toISOString(),
                 type: 'System',
                 actor: 'Coordinator',
                 description: `Created ${request.item} request for shelter ${request.shelterId}`,
               },
-              ...currentState.activity,
+              ...current.activity,
             ],
           },
           result: {
@@ -455,15 +355,12 @@ export function AppProvider({
         })
 
         const output = addRule(ref.current, at)
-
         ref.current = output.state
         dispatch({ rule: addRule, at })
-
         toast(output.result.message, 'success')
+
         return output.result
       } catch (error) {
-        console.error('Failed to create request:', error)
-
         const message =
           error instanceof Error
             ? error.message
@@ -485,24 +382,24 @@ export function AppProvider({
 
         const at = Date.now()
 
-        const addRule: rules.Rule = (currentState) => ({
+        const addRule: rules.Rule = (current) => ({
           state: {
-            ...currentState,
+            ...current,
             donations: [
               donation,
-              ...currentState.donations.filter(
+              ...current.donations.filter(
                 (item) => item.id !== donation.id
               ),
             ],
             activity: [
               {
-                id: `A-${at}-${currentState.activity.length}`,
+                id: `A-${at}-${current.activity.length}`,
                 timestamp: new Date(at).toISOString(),
                 type: 'Donation',
                 actor: 'Coordinator',
                 description: `Recorded ${donation.qty} ${donation.item} donation from volunteer ${donation.volunteerId}. Awaiting verification.`,
               },
-              ...currentState.activity,
+              ...current.activity,
             ],
           },
           result: {
@@ -513,15 +410,12 @@ export function AppProvider({
         })
 
         const output = addRule(ref.current, at)
-
         ref.current = output.state
         dispatch({ rule: addRule, at })
-
         toast(output.result.message, 'success')
+
         return output.result
       } catch (error) {
-        console.error('Failed to record donation:', error)
-
         const message =
           error instanceof Error
             ? error.message
@@ -537,36 +431,25 @@ export function AppProvider({
     ): Promise<ActionResult> => {
       try {
         const donation = await verifyDonationApi(id)
-
-        let inventory = ref.current.inventory
-
-        try {
-          inventory = await getInventory()
-        } catch (error) {
-          console.error(
-            'Donation verified, but inventory refresh failed:',
-            error
-          )
-        }
-
+        const inventory = await getInventory()
         const at = Date.now()
 
-        const verifyRule: rules.Rule = (currentState) => ({
+        const verifyRule: rules.Rule = (current) => ({
           state: {
-            ...currentState,
-            donations: currentState.donations.map((item) =>
+            ...current,
+            donations: current.donations.map((item) =>
               item.id === donation.id ? donation : item
             ),
             inventory,
             activity: [
               {
-                id: `A-${at}-${currentState.activity.length}`,
+                id: `A-${at}-${current.activity.length}`,
                 timestamp: new Date(at).toISOString(),
                 type: 'Donation',
                 actor: 'Coordinator',
                 description: `Verified donation ${donation.id}: ${donation.qty} ${donation.item}`,
               },
-              ...currentState.activity,
+              ...current.activity,
             ],
           },
           result: {
@@ -577,15 +460,12 @@ export function AppProvider({
         })
 
         const output = verifyRule(ref.current, at)
-
         ref.current = output.state
         dispatch({ rule: verifyRule, at })
-
         toast(output.result.message, 'success')
+
         return output.result
       } catch (error) {
-        console.error('Failed to verify donation:', error)
-
         const message =
           error instanceof Error
             ? error.message
@@ -596,32 +476,437 @@ export function AppProvider({
       }
     }
 
+    // Generate fresh recommendations using current inventory and requests.
+    const generateRecommendations = (): ActionResult => {
+      const recommendations = rules.generateRecommendations(
+        ref.current,
+        Date.now()
+      )
+
+      if (recommendations.length === 0) {
+        const message =
+          'No eligible pending requests or available stock found.'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+
+      const at = Date.now()
+
+      const generateRule: rules.Rule = (current) => ({
+        state: {
+          ...current,
+          recommendations: [
+            ...current.recommendations.filter(
+              (item) => item.status !== 'Pending'
+            ),
+            ...recommendations,
+          ],
+          activity: [
+            {
+              id: `A-${at}-${current.activity.length}`,
+              timestamp: new Date(at).toISOString(),
+              type: 'Allocation',
+              actor: 'AI Allocation Engine',
+              description: `Generated ${recommendations.length} allocation recommendation(s)`,
+            },
+            ...current.activity,
+          ],
+        },
+        result: {
+          ok: true,
+          message: `${recommendations.length} recommendation(s) generated`,
+        },
+      })
+
+      const output = generateRule(ref.current, at)
+      ref.current = output.state
+      dispatch({ rule: generateRule, at })
+      toast(output.result.message, 'success')
+
+      return output.result
+    }
+
+    // Approve a recommendation by creating a real AWS delivery.
+    const approveRecommendation = async (
+      id: string,
+      quantities?: LineItem[]
+    ): Promise<ActionResult> => {
+      const current = ref.current
+      const recommendation = current.recommendations.find(
+        (item) => item.id === id
+      )
+
+      if (!recommendation || recommendation.status !== 'Pending') {
+        const message = 'This recommendation is no longer pending.'
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+
+      const selectedItems = quantities ?? recommendation.recommended
+
+      const items = selectedItems
+        .filter((item) => item.qty > 0)
+        .map((item) => ({
+          item: item.item,
+          qty: item.qty,
+        }))
+
+      if (items.length === 0) {
+        const message = 'Allocate at least one item.'
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+
+      const requestIds = [
+        ...new Set(recommendation.needs.map((need) => need.requestId)),
+      ]
+
+      if (requestIds.length === 0) {
+        const message = 'No linked requests were found for this recommendation.'
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+
+      const safeId = recommendation.id.replace(/[^A-Za-z0-9-]/g, '')
+      const deliveryId = `DEL-${safeId}`
+      const allocationId = `AL-${safeId}`
+
+      try {
+        const delivery = await createDeliveryApi({
+          shelterId: recommendation.shelterId,
+          items,
+          scheduledDate: new Date().toISOString().slice(0, 10),
+          requestIds,
+          deliveryId,
+          allocationId,
+        })
+
+        const [inventoryResult, requestsResult, deliveriesResult] =
+          await Promise.all([
+            getInventory(),
+            getRequests(),
+            getDeliveries(),
+          ])
+
+        const at = Date.now()
+
+        const modified = items.some((item) => {
+          const original = recommendation.recommended.find(
+            (originalItem) => originalItem.item === item.item
+          )
+
+          return !original || original.qty !== item.qty
+        }) || recommendation.recommended.some(
+          (original) => !items.some((item) => item.item === original.item)
+        )
+
+        const updateRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            inventory: inventoryResult,
+            requests: requestsResult,
+            deliveries: [
+              delivery,
+              ...deliveriesResult.filter(
+                (item) => item.id !== delivery.id
+              ),
+              ...currentState.deliveries.filter(
+                (item) =>
+                  item.id !== delivery.id &&
+                  !deliveriesResult.some(
+                    (fresh) => fresh.id === item.id
+                  )
+              ),
+            ],
+            recommendations: currentState.recommendations.map((item) =>
+              item.id === id
+                ? {
+                    ...item,
+                    status: modified ? 'Modified' : 'Approved',
+                    recommended: items,
+                    deliveryId: delivery.id,
+                  }
+                : item
+            ),
+            allocations: [
+              {
+                id: allocationId,
+                recommendationId: id,
+                shelterId: recommendation.shelterId,
+                items,
+                deliveryId: delivery.id,
+                date: new Date(at).toISOString(),
+              },
+              ...currentState.allocations.filter(
+                (item) => item.recommendationId !== id
+              ),
+            ],
+            activity: [
+              {
+                id: `A-${at}-${currentState.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Allocation',
+                actor: 'Coordinator',
+                description: `${modified ? 'Modified and approved' : 'Approved'} recommendation ${id}; created delivery ${delivery.id}`,
+              },
+              ...currentState.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: `Recommendation ${modified ? 'modified and approved' : 'approved'}; delivery ${delivery.id} created.`,
+            id: delivery.id,
+          },
+        })
+
+        const output = updateRule(ref.current, at)
+        ref.current = output.state
+        dispatch({ rule: updateRule, at })
+        toast(output.result.message, 'success')
+
+        return output.result
+      } catch (error) {
+        console.error('Recommendation approval failed:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to approve recommendation'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
     const assignVolunteer = async (
       deliveryId: string,
       volunteerId: string
     ): Promise<ActionResult> => {
-      return persistDeliveryAction(
-        rules.assignVolunteer(deliveryId, volunteerId),
-        () =>
-          updateDeliveryApi({
-            deliveryId,
-            volunteerId,
-          })
-      )
+      const rule = rules.assignVolunteer(deliveryId, volunteerId)
+      const at = Date.now()
+      const validation = rule(ref.current, at)
+
+      if (!validation.result.ok) {
+        toast(validation.result.message, 'error')
+        return validation.result
+      }
+
+      try {
+        const updatedDelivery = await updateDeliveryApi({
+          deliveryId,
+          volunteerId,
+        })
+
+        const freshVolunteers = await refreshVolunteers()
+        const output = rule(ref.current, at)
+
+        if (!output.result.ok) {
+          return output.result
+        }
+
+        const updatedState = {
+          ...output.state,
+          deliveries: output.state.deliveries.map((item) =>
+            item.id === deliveryId ? updatedDelivery : item
+          ),
+          volunteers: freshVolunteers ?? output.state.volunteers,
+        }
+
+        ref.current = updatedState
+        dispatch({
+          rule: () => ({
+            state: updatedState,
+            result: output.result,
+          }),
+          at,
+        })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to assign volunteer'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
     }
 
     const updateDeliveryStatus = async (
       id: string,
       status: DeliveryStatus
     ): Promise<ActionResult> => {
-      return persistDeliveryAction(
-        rules.updateDeliveryStatus(id, status),
-        () =>
-          updateDeliveryApi({
-            deliveryId: id,
-            status,
-          })
-      )
+      const rule = rules.updateDeliveryStatus(id, status)
+      const at = Date.now()
+      const validation = rule(ref.current, at)
+
+      if (!validation.result.ok) {
+        toast(validation.result.message, 'error')
+        return validation.result
+      }
+
+      try {
+        const updatedDelivery = await updateDeliveryApi({
+          deliveryId: id,
+          status,
+        })
+
+        const freshVolunteers = await refreshVolunteers()
+        const output = rule(ref.current, at)
+
+        if (!output.result.ok) {
+          return output.result
+        }
+
+        const updatedState = {
+          ...output.state,
+          deliveries: output.state.deliveries.map((item) =>
+            item.id === id ? updatedDelivery : item
+          ),
+          volunteers: freshVolunteers ?? output.state.volunteers,
+        }
+
+        ref.current = updatedState
+        dispatch({
+          rule: () => ({
+            state: updatedState,
+            result: output.result,
+          }),
+          at,
+        })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to update delivery'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
+    const setVolunteerAvailability = async (
+      id: string,
+      availability: Availability
+    ): Promise<ActionResult> => {
+      try {
+        // The backend only allows manual Available / Unavailable.
+        // Assigned is controlled by delivery operations.
+        if (availability === 'Assigned') {
+          const message =
+            'Volunteer availability is changed to Assigned through delivery assignment.'
+
+          toast(message, 'error')
+          return { ok: false, message }
+        }
+
+        const updatedVolunteer = await updateVolunteerAvailability(
+          id,
+          availability
+        )
+
+        const at = Date.now()
+
+        const updateRule: rules.Rule = (current) => ({
+          state: {
+            ...current,
+            volunteers: current.volunteers.map((volunteer) =>
+              volunteer.id === id
+                ? updatedVolunteer
+                : volunteer
+            ),
+            activity: [
+              {
+                id: `A-${at}-${current.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Volunteer',
+                actor: 'Coordinator',
+                description: `Changed volunteer ${id} availability to ${availability}`,
+              },
+              ...current.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: `Volunteer availability changed to ${availability}`,
+            id,
+          },
+        })
+
+        const output = updateRule(ref.current, at)
+        ref.current = output.state
+        dispatch({ rule: updateRule, at })
+        toast(output.result.message, 'success')
+
+        return output.result
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to update volunteer availability'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
+    const createDelivery = async (
+      input: CreateDeliveryInput
+    ): Promise<ActionResult> => {
+      try {
+        const delivery = await createDeliveryApi(input)
+        const freshVolunteers = await refreshVolunteers()
+        const at = Date.now()
+
+        const addRule: rules.Rule = (current) => ({
+          state: {
+            ...current,
+            deliveries: [
+              delivery,
+              ...current.deliveries.filter(
+                (item) => item.id !== delivery.id
+              ),
+            ],
+            volunteers: freshVolunteers ?? current.volunteers,
+            activity: [
+              {
+                id: `A-${at}-${current.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Delivery',
+                actor: 'Coordinator',
+                description: `Created delivery ${delivery.id} for shelter ${delivery.shelterId}`,
+              },
+              ...current.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: 'Delivery created successfully',
+            id: delivery.id,
+          },
+        })
+
+        const output = addRule(ref.current, at)
+        ref.current = output.state
+        dispatch({ rule: addRule, at })
+        toast(output.result.message, 'success')
+
+        return output.result
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to create delivery'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
     }
 
     return {
@@ -633,22 +918,20 @@ export function AppProvider({
       createRequest: addRequest,
       recordDonation: addDonation,
       verifyDonation: confirmDonation,
-      createDelivery: addDelivery,
+      createDelivery,
+
+      generateRecommendations,
+      approveRecommendation,
 
       updateRequestStatus: (id, status) =>
         exec(rules.updateRequestStatus(id, status)),
-
-      approveRecommendation: (id, quantities) =>
-        exec(rules.approveRecommendation(id, quantities)),
 
       rejectRecommendation: (id) =>
         exec(rules.rejectRecommendation(id)),
 
       assignVolunteer,
       updateDeliveryStatus,
-
-      setVolunteerAvailability: (id, availability) =>
-        exec(rules.setVolunteerAvailability(id, availability)),
+      setVolunteerAvailability,
     }
   }, [state, page, toast])
 

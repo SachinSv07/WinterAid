@@ -1,0 +1,8 @@
+{
+  "TableName": "WinterAid_Volunteers",
+  "Key": {
+    "volunteerId": {
+      "S": "V-02"
+    }
+  }
+}

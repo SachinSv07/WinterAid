@@ -5,13 +5,15 @@ import type {
   InventoryItem,
   Donation,
   Delivery,
+  Volunteer,
+  Availability,
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
-// -----------------------------
-// SHELTER TYPES
-// -----------------------------
+// ============================================================
+// SHELTERS
+// ============================================================
 
 type ShelterInput = Omit<Shelter, 'id' | 'lastUpdated'>
 
@@ -41,9 +43,9 @@ interface ShelterResponse {
   shelter: ShelterRecord
 }
 
-// -----------------------------
-// REQUEST TYPES
-// -----------------------------
+// ============================================================
+// REQUESTS
+// ============================================================
 
 export type RequestInput = Pick<
   Request,
@@ -76,9 +78,9 @@ interface RequestResponse {
   request: RequestRecord
 }
 
-// -----------------------------
-// DONATION TYPES
-// -----------------------------
+// ============================================================
+// DONATIONS
+// ============================================================
 
 export type DonationInput = Pick<
   Donation,
@@ -109,9 +111,9 @@ interface DonationResponse {
   donation: DonationRecord
 }
 
-// -----------------------------
-// INVENTORY TYPES
-// -----------------------------
+// ============================================================
+// INVENTORY
+// ============================================================
 
 interface InventoryResponse {
   success: boolean
@@ -119,15 +121,17 @@ interface InventoryResponse {
   inventory: InventoryItem[]
 }
 
-// -----------------------------
-// DELIVERY TYPES
-// -----------------------------
+// ============================================================
+// DELIVERIES
+// ============================================================
 
 export type DeliveryInput = Pick<
   Delivery,
   'shelterId' | 'items' | 'scheduledDate' | 'requestIds'
 > & {
   volunteerId?: string
+  allocationId?: string
+  deliveryId?: string
 }
 
 export type DeliveryUpdate = {
@@ -140,7 +144,7 @@ interface DeliveryRecord {
   deliveryId?: string
   id?: string
   shelterId: string
-  volunteerId?: string
+  volunteerId?: string | null
   items: Delivery['items']
   scheduledDate: string
   status: Delivery['status']
@@ -160,9 +164,34 @@ interface DeliveryResponse {
   delivery: DeliveryRecord
 }
 
-// -----------------------------
+// ============================================================
+// VOLUNTEERS
+// ============================================================
+
+interface VolunteerRecord {
+  volunteerId?: string
+  id?: string
+  name: string
+  contact?: string
+  availability: Availability
+  completedDeliveries: number
+}
+
+interface VolunteersResponse {
+  success: boolean
+  count: number
+  volunteers: VolunteerRecord[]
+}
+
+interface VolunteerResponse {
+  success: boolean
+  message: string
+  volunteer: VolunteerRecord
+}
+
+// ============================================================
 // COMMON HELPERS
-// -----------------------------
+// ============================================================
 
 function getApiUrl() {
   if (!API_BASE_URL) {
@@ -173,18 +202,26 @@ function getApiUrl() {
 }
 
 async function parseResponse<T>(response: Response): Promise<T> {
-  const data = await response.json()
+  let data: any
+
+  try {
+    data = await response.json()
+  } catch {
+    throw new Error(`API returned an invalid response (${response.status})`)
+  }
 
   if (!response.ok || data.success === false) {
-    throw new Error(data.error ?? data.message ?? 'API request failed')
+    throw new Error(
+      data.error ?? data.message ?? `API request failed (${response.status})`
+    )
   }
 
   return data as T
 }
 
-// -----------------------------
+// ============================================================
 // SHELTER API
-// -----------------------------
+// ============================================================
 
 function normalizeShelter(shelter: ShelterRecord): Shelter {
   return {
@@ -230,9 +267,9 @@ export async function createShelter(
   return normalizeShelter(data.shelter)
 }
 
-// -----------------------------
+// ============================================================
 // REQUEST API
-// -----------------------------
+// ============================================================
 
 function normalizeRequest(request: RequestRecord): Request {
   return {
@@ -278,9 +315,9 @@ export async function createRequest(
   return normalizeRequest(data.request)
 }
 
-// -----------------------------
+// ============================================================
 // INVENTORY API
-// -----------------------------
+// ============================================================
 
 export async function getInventory(): Promise<InventoryItem[]> {
   const response = await fetch(`${getApiUrl()}/inventory`)
@@ -290,7 +327,7 @@ export async function getInventory(): Promise<InventoryItem[]> {
     throw new Error('Invalid inventory response from AWS')
   }
 
-  return data.inventory.map(item => ({
+  return data.inventory.map((item) => ({
     item: item.item,
     totalCollected: Number(item.totalCollected),
     available: Number(item.available),
@@ -300,9 +337,9 @@ export async function getInventory(): Promise<InventoryItem[]> {
   }))
 }
 
-// -----------------------------
+// ============================================================
 // DONATION API
-// -----------------------------
+// ============================================================
 
 function normalizeDonation(donation: DonationRecord): Donation {
   return {
@@ -367,15 +404,15 @@ export async function verifyDonation(
   return normalizeDonation(data.donation)
 }
 
-// -----------------------------
+// ============================================================
 // DELIVERY API
-// -----------------------------
+// ============================================================
 
 function normalizeDelivery(delivery: DeliveryRecord): Delivery {
   return {
     id: delivery.deliveryId ?? delivery.id ?? '',
     shelterId: delivery.shelterId,
-    volunteerId: delivery.volunteerId ?? '',
+    volunteerId: delivery.volunteerId ?? null,
     items: delivery.items,
     scheduledDate: delivery.scheduledDate,
     status: delivery.status,
@@ -429,4 +466,48 @@ export async function updateDelivery(
   }
 
   return normalizeDelivery(data.delivery)
+}
+
+// ============================================================
+// VOLUNTEER API
+// ============================================================
+
+function normalizeVolunteer(volunteer: VolunteerRecord): Volunteer {
+  return {
+    id: volunteer.volunteerId ?? volunteer.id ?? '',
+    name: volunteer.name,
+    contact: volunteer.contact ?? '',
+    availability: volunteer.availability,
+    completedDeliveries: Number(volunteer.completedDeliveries ?? 0),
+  }
+}
+
+export async function getVolunteers(): Promise<Volunteer[]> {
+  const response = await fetch(`${getApiUrl()}/volunteers`)
+  const data = await parseResponse<VolunteersResponse>(response)
+
+  if (!Array.isArray(data.volunteers)) {
+    throw new Error('Invalid volunteers response from AWS')
+  }
+
+  return data.volunteers.map(normalizeVolunteer)
+}
+
+export async function updateVolunteerAvailability(
+  volunteerId: string,
+  availability: Availability
+): Promise<Volunteer> {
+  const response = await fetch(`${getApiUrl()}/volunteers`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ volunteerId, availability }),
+  })
+
+  const data = await parseResponse<VolunteerResponse>(response)
+
+  if (!data.volunteer) {
+    throw new Error('Invalid volunteer update response from AWS')
+  }
+
+  return normalizeVolunteer(data.volunteer)
 }
