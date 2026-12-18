@@ -1,5 +1,10 @@
 
-import type { Shelter, Request } from '../types'
+import type {
+  Shelter,
+  Request,
+  InventoryItem,
+  Donation,
+} from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -71,6 +76,49 @@ interface RequestResponse {
 }
 
 // -----------------------------
+// DONATION TYPES
+// -----------------------------
+
+export type DonationInput = Pick<
+  Donation,
+  'volunteerId' | 'item' | 'qty' | 'location' | 'date' | 'notes'
+>
+
+interface DonationRecord {
+  donationId?: string
+  id?: string
+  volunteerId: string
+  item: Donation['item']
+  qty: number
+  location: string
+  date: string
+  verification: Donation['verification']
+  notes: string
+}
+
+interface DonationsResponse {
+  success: boolean
+  count: number
+  donations: DonationRecord[]
+}
+
+interface DonationResponse {
+  success: boolean
+  message: string
+  donation: DonationRecord
+}
+
+// -----------------------------
+// INVENTORY TYPES
+// -----------------------------
+
+interface InventoryResponse {
+  success: boolean
+  count: number
+  inventory: InventoryItem[]
+}
+
+// -----------------------------
 // COMMON HELPERS
 // -----------------------------
 
@@ -80,6 +128,16 @@ function getApiUrl() {
   }
 
   return API_BASE_URL.replace(/\/$/, '')
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  const data = await response.json()
+
+  if (!response.ok || data.success === false) {
+    throw new Error(data.error ?? data.message ?? 'API request failed')
+  }
+
+  return data as T
 }
 
 // -----------------------------
@@ -103,10 +161,10 @@ function normalizeShelter(shelter: ShelterRecord): Shelter {
 
 export async function getShelters(): Promise<Shelter[]> {
   const response = await fetch(`${getApiUrl()}/shelters`)
-  const data: SheltersResponse = await response.json()
+  const data = await parseResponse<SheltersResponse>(response)
 
-  if (!response.ok || !data.success || !Array.isArray(data.shelters)) {
-    throw new Error('Failed to retrieve shelters from AWS')
+  if (!Array.isArray(data.shelters)) {
+    throw new Error('Invalid shelters response from AWS')
   }
 
   return data.shelters.map(normalizeShelter)
@@ -117,18 +175,14 @@ export async function createShelter(
 ): Promise<Shelter> {
   const response = await fetch(`${getApiUrl()}/shelters`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
 
-  const data: ShelterResponse = await response.json()
+  const data = await parseResponse<ShelterResponse>(response)
 
-  if (!response.ok || !data.success || !data.shelter) {
-    throw new Error(
-      (data as { error?: string }).error ?? 'Failed to create shelter'
-    )
+  if (!data.shelter) {
+    throw new Error('Invalid shelter response from AWS')
   }
 
   return normalizeShelter(data.shelter)
@@ -155,10 +209,10 @@ function normalizeRequest(request: RequestRecord): Request {
 
 export async function getRequests(): Promise<Request[]> {
   const response = await fetch(`${getApiUrl()}/requests`)
-  const data: RequestsResponse = await response.json()
+  const data = await parseResponse<RequestsResponse>(response)
 
-  if (!response.ok || !data.success || !Array.isArray(data.requests)) {
-    throw new Error('Failed to retrieve requests from AWS')
+  if (!Array.isArray(data.requests)) {
+    throw new Error('Invalid requests response from AWS')
   }
 
   return data.requests.map(normalizeRequest)
@@ -169,19 +223,104 @@ export async function createRequest(
 ): Promise<Request> {
   const response = await fetch(`${getApiUrl()}/requests`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
 
-  const data: RequestResponse = await response.json()
+  const data = await parseResponse<RequestResponse>(response)
 
-  if (!response.ok || !data.success || !data.request) {
-    throw new Error(
-      (data as { error?: string }).error ?? 'Failed to create request'
-    )
+  if (!data.request) {
+    throw new Error('Invalid request response from AWS')
   }
 
   return normalizeRequest(data.request)
+}
+
+// -----------------------------
+// INVENTORY API
+// -----------------------------
+
+export async function getInventory(): Promise<InventoryItem[]> {
+  const response = await fetch(`${getApiUrl()}/inventory`)
+  const data = await parseResponse<InventoryResponse>(response)
+
+  if (!Array.isArray(data.inventory)) {
+    throw new Error('Invalid inventory response from AWS')
+  }
+
+  return data.inventory.map(item => ({
+    item: item.item,
+    totalCollected: Number(item.totalCollected),
+    available: Number(item.available),
+    allocated: Number(item.allocated),
+    delivered: Number(item.delivered),
+    lowStockThreshold: Number(item.lowStockThreshold),
+  }))
+}
+
+// -----------------------------
+// DONATION API
+// -----------------------------
+
+function normalizeDonation(donation: DonationRecord): Donation {
+  return {
+    id: donation.donationId ?? donation.id ?? '',
+    volunteerId: donation.volunteerId,
+    item: donation.item,
+    qty: Number(donation.qty),
+    location: donation.location,
+    date: donation.date,
+    verification: donation.verification,
+    notes: donation.notes ?? '',
+  }
+}
+
+export async function getDonations(): Promise<Donation[]> {
+  const response = await fetch(`${getApiUrl()}/donations`)
+  const data = await parseResponse<DonationsResponse>(response)
+
+  if (!Array.isArray(data.donations)) {
+    throw new Error('Invalid donations response from AWS')
+  }
+
+  return data.donations.map(normalizeDonation)
+}
+
+export async function createDonation(
+  input: DonationInput
+): Promise<Donation> {
+  const response = await fetch(`${getApiUrl()}/donations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+
+  const data = await parseResponse<DonationResponse>(response)
+
+  if (!data.donation) {
+    throw new Error('Invalid donation response from AWS')
+  }
+
+  return normalizeDonation(data.donation)
+}
+
+export async function verifyDonation(
+  donationId: string
+): Promise<Donation> {
+  const response = await fetch(`${getApiUrl()}/donations`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      donationId,
+      verification: 'Verified',
+    }),
+  })
+
+  const data = await parseResponse<DonationResponse>(response)
+
+  if (!data.donation) {
+    throw new Error('Invalid donation verification response from AWS')
+  }
+
+  return normalizeDonation(data.donation)
 }

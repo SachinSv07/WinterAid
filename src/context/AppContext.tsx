@@ -25,12 +25,18 @@ import type {
 
 import { initialState } from '../data'
 import { useToast } from '../components/ui/Toast'
+
 import {
   createShelter,
   getShelters,
   createRequest as createRequestApi,
   getRequests,
+  createDonation,
+  getDonations,
+  getInventory,
+  verifyDonation as verifyDonationApi,
 } from '../lib/api'
+
 import * as rules from './rules'
 
 interface CreateRequestInput {
@@ -38,6 +44,14 @@ interface CreateRequestInput {
   item: ItemType
   qty: number
   priority: Priority
+  notes: string
+}
+
+interface RecordDonationInput {
+  volunteerId: string
+  item: ItemType
+  qty: number
+  location: string
   notes: string
 }
 
@@ -55,13 +69,11 @@ interface Actions {
     status: RequestStatus
   ) => ActionResult
 
-  recordDonation: (input: {
-    volunteerId: string
-    item: ItemType
-    qty: number
-    location: string
-    notes: string
-  }) => ActionResult
+  recordDonation: (
+    input: RecordDonationInput
+  ) => Promise<ActionResult>
+
+  verifyDonation: (id: string) => Promise<ActionResult>
 
   approveRecommendation: (
     id: string,
@@ -125,70 +137,80 @@ export function AppProvider({
   const ref = useRef(state)
   ref.current = state
 
-  // Load shelters and requests independently from AWS.
+  // Load AWS data independently.
   useEffect(() => {
     let cancelled = false
 
-    const loadShelters = async () => {
+    const loadData = async function <T>(
+      fetchData: () => Promise<T>,
+      updateState: (currentState: AppState, data: T) => AppState,
+      errorMessage: string
+    ) {
       try {
-        const shelters = await getShelters()
+        const data = await fetchData()
 
         if (cancelled) return
 
         const loadRule: rules.Rule = (currentState) => ({
-          state: {
-            ...currentState,
-            shelters,
-          },
+          state: updateState(currentState, data),
           result: {
             ok: true,
-            message: 'Shelters loaded from AWS',
+            message: 'AWS data loaded',
           },
         })
 
         const at = Date.now()
+
         ref.current = loadRule(ref.current, at).state
-        dispatch({ rule: loadRule, at })
-      } catch (error) {
-        console.error('Failed to load shelters from AWS:', error)
 
-        if (!cancelled) {
-          toast('Could not load shelters from AWS', 'error')
-        }
-      }
-    }
-
-    const loadRequests = async () => {
-      try {
-        const requests = await getRequests()
-
-        if (cancelled) return
-
-        const loadRule: rules.Rule = (currentState) => ({
-          state: {
-            ...currentState,
-            requests,
-          },
-          result: {
-            ok: true,
-            message: 'Requests loaded from AWS',
-          },
+        dispatch({
+          rule: loadRule,
+          at,
         })
-
-        const at = Date.now()
-        ref.current = loadRule(ref.current, at).state
-        dispatch({ rule: loadRule, at })
       } catch (error) {
-        console.error('Failed to load requests from AWS:', error)
+        console.error(errorMessage, error)
 
         if (!cancelled) {
-          toast('Could not load requests from AWS', 'error')
+          toast(errorMessage, 'error')
         }
       }
     }
 
-    loadShelters()
-    loadRequests()
+    loadData(
+      getShelters,
+      (currentState, shelters) => ({
+        ...currentState,
+        shelters,
+      }),
+      'Could not load shelters from AWS'
+    )
+
+    loadData(
+      getRequests,
+      (currentState, requests) => ({
+        ...currentState,
+        requests,
+      }),
+      'Could not load requests from AWS'
+    )
+
+    loadData(
+      getDonations,
+      (currentState, donations) => ({
+        ...currentState,
+        donations,
+      }),
+      'Could not load donations from AWS'
+    )
+
+    loadData(
+      getInventory,
+      (currentState, inventory) => ({
+        ...currentState,
+        inventory,
+      }),
+      'Could not load inventory from AWS'
+    )
 
     return () => {
       cancelled = true
@@ -222,17 +244,15 @@ export function AppProvider({
 
         const at = Date.now()
 
-        const addRule: rules.Rule = (currentState) => {
-          const nextState: AppState = {
+        const addRule: rules.Rule = (currentState) => ({
+          state: {
             ...currentState,
-
             shelters: [
               shelter,
               ...currentState.shelters.filter(
                 (item) => item.id !== shelter.id
               ),
             ],
-
             activity: [
               {
                 id: `A-${at}-${currentState.activity.length}`,
@@ -243,17 +263,13 @@ export function AppProvider({
               },
               ...currentState.activity,
             ],
-          }
-
-          return {
-            state: nextState,
-            result: {
-              ok: true,
-              message: `${shelter.name} added successfully`,
-              id: shelter.id,
-            },
-          }
-        }
+          },
+          result: {
+            ok: true,
+            message: `${shelter.name} added successfully`,
+            id: shelter.id,
+          },
+        })
 
         const output = addRule(ref.current, at)
 
@@ -261,7 +277,6 @@ export function AppProvider({
         dispatch({ rule: addRule, at })
 
         toast(output.result.message, 'success')
-
         return output.result
       } catch (error) {
         console.error('Failed to create shelter:', error)
@@ -272,11 +287,7 @@ export function AppProvider({
             : 'Failed to create shelter'
 
         toast(message, 'error')
-
-        return {
-          ok: false,
-          message,
-        }
+        return { ok: false, message }
       }
     }
 
@@ -298,14 +309,12 @@ export function AppProvider({
         const addRule: rules.Rule = (currentState) => ({
           state: {
             ...currentState,
-
             requests: [
               request,
               ...currentState.requests.filter(
                 (item) => item.id !== request.id
               ),
             ],
-
             activity: [
               {
                 id: `A-${at}-${currentState.activity.length}`,
@@ -317,7 +326,6 @@ export function AppProvider({
               ...currentState.activity,
             ],
           },
-
           result: {
             ok: true,
             message: 'Request created successfully',
@@ -331,7 +339,6 @@ export function AppProvider({
         dispatch({ rule: addRule, at })
 
         toast(output.result.message, 'success')
-
         return output.result
       } catch (error) {
         console.error('Failed to create request:', error)
@@ -342,11 +349,131 @@ export function AppProvider({
             : 'Failed to create request'
 
         toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
 
-        return {
-          ok: false,
-          message,
+    // Save donation to AWS. Pending donations do not increase inventory.
+    const addDonation = async (
+      input: RecordDonationInput
+    ): Promise<ActionResult> => {
+      try {
+        const donation = await createDonation({
+          ...input,
+          date: new Date().toISOString().slice(0, 10),
+        })
+
+        const at = Date.now()
+
+        const addRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            donations: [
+              donation,
+              ...currentState.donations.filter(
+                (item) => item.id !== donation.id
+              ),
+            ],
+            activity: [
+              {
+                id: `A-${at}-${currentState.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Donation',
+                actor: 'Coordinator',
+                description: `Recorded ${donation.qty} ${donation.item} donation from volunteer ${donation.volunteerId}. Awaiting verification.`,
+              },
+              ...currentState.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: 'Donation recorded and awaiting verification',
+            id: donation.id,
+          },
+        })
+
+        const output = addRule(ref.current, at)
+
+        ref.current = output.state
+        dispatch({ rule: addRule, at })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        console.error('Failed to record donation:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to record donation'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
+    // Verify donation in AWS, then refresh inventory.
+    const confirmDonation = async (
+      id: string
+    ): Promise<ActionResult> => {
+      try {
+        const donation = await verifyDonationApi(id)
+
+        let inventory = ref.current.inventory
+
+        try {
+          inventory = await getInventory()
+        } catch (error) {
+          console.error(
+            'Donation verified, but inventory refresh failed:',
+            error
+          )
         }
+
+        const at = Date.now()
+
+        const verifyRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            donations: currentState.donations.map((item) =>
+              item.id === donation.id ? donation : item
+            ),
+            inventory,
+            activity: [
+              {
+                id: `A-${at}-${currentState.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Donation',
+                actor: 'Coordinator',
+                description: `Verified donation ${donation.id}: ${donation.qty} ${donation.item}`,
+              },
+              ...currentState.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: 'Donation verified successfully',
+            id: donation.id,
+          },
+        })
+
+        const output = verifyRule(ref.current, at)
+
+        ref.current = output.state
+        dispatch({ rule: verifyRule, at })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        console.error('Failed to verify donation:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to verify donation'
+
+        toast(message, 'error')
+        return { ok: false, message }
       }
     }
 
@@ -357,12 +484,11 @@ export function AppProvider({
 
       addShelter,
       createRequest: addRequest,
+      recordDonation: addDonation,
+      verifyDonation: confirmDonation,
 
       updateRequestStatus: (id, status) =>
         exec(rules.updateRequestStatus(id, status)),
-
-      recordDonation: (input) =>
-        exec(rules.recordDonation(input)),
 
       approveRecommendation: (id, quantities) =>
         exec(rules.approveRecommendation(id, quantities)),
