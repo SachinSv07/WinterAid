@@ -4,6 +4,7 @@ import type {
   Request,
   InventoryItem,
   Donation,
+  Delivery,
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
@@ -116,6 +117,47 @@ interface InventoryResponse {
   success: boolean
   count: number
   inventory: InventoryItem[]
+}
+
+// -----------------------------
+// DELIVERY TYPES
+// -----------------------------
+
+export type DeliveryInput = Pick<
+  Delivery,
+  'shelterId' | 'items' | 'scheduledDate' | 'requestIds'
+> & {
+  volunteerId?: string
+}
+
+export type DeliveryUpdate = {
+  deliveryId: string
+  volunteerId?: string
+  status?: Delivery['status']
+}
+
+interface DeliveryRecord {
+  deliveryId?: string
+  id?: string
+  shelterId: string
+  volunteerId?: string
+  items: Delivery['items']
+  scheduledDate: string
+  status: Delivery['status']
+  allocationId?: string
+  requestIds: string[]
+}
+
+interface DeliveriesResponse {
+  success: boolean
+  count: number
+  deliveries: DeliveryRecord[]
+}
+
+interface DeliveryResponse {
+  success: boolean
+  message: string
+  delivery: DeliveryRecord
 }
 
 // -----------------------------
@@ -323,4 +365,68 @@ export async function verifyDonation(
   }
 
   return normalizeDonation(data.donation)
+}
+
+// -----------------------------
+// DELIVERY API
+// -----------------------------
+
+function normalizeDelivery(delivery: DeliveryRecord): Delivery {
+  return {
+    id: delivery.deliveryId ?? delivery.id ?? '',
+    shelterId: delivery.shelterId,
+    volunteerId: delivery.volunteerId ?? '',
+    items: delivery.items,
+    scheduledDate: delivery.scheduledDate,
+    status: delivery.status,
+    allocationId: delivery.allocationId,
+    requestIds: delivery.requestIds ?? [],
+  }
+}
+
+export async function getDeliveries(): Promise<Delivery[]> {
+  const response = await fetch(`${getApiUrl()}/deliveries`)
+  const data = await parseResponse<DeliveriesResponse>(response)
+
+  if (!Array.isArray(data.deliveries)) {
+    throw new Error('Invalid deliveries response from AWS')
+  }
+
+  return data.deliveries.map(normalizeDelivery)
+}
+
+export async function createDelivery(
+  input: DeliveryInput
+): Promise<Delivery> {
+  const response = await fetch(`${getApiUrl()}/deliveries`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+
+  const data = await parseResponse<DeliveryResponse>(response)
+
+  if (!data.delivery) {
+    throw new Error('Invalid delivery response from AWS')
+  }
+
+  return normalizeDelivery(data.delivery)
+}
+
+export async function updateDelivery(
+  input: DeliveryUpdate
+): Promise<Delivery> {
+  const response = await fetch(`${getApiUrl()}/deliveries`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+
+  const data = await parseResponse<DeliveryResponse>(response)
+
+  if (!data.delivery) {
+    throw new Error('Invalid delivery update response from AWS')
+  }
+
+  return normalizeDelivery(data.delivery)
 }

@@ -1,4 +1,3 @@
-
 import json
 import boto3
 import uuid
@@ -6,6 +5,7 @@ import base64
 
 from decimal import Decimal
 from datetime import datetime, timezone
+from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
 
@@ -15,6 +15,7 @@ from botocore.exceptions import ClientError
 
 dynamodb = boto3.resource("dynamodb")
 dynamodb_client = boto3.client("dynamodb")
+serializer = TypeSerializer()
 
 shelters_table = dynamodb.Table("WinterAid_Shelters")
 requests_table = dynamodb.Table("WinterAid_Requests")
@@ -36,18 +37,9 @@ ALLOWED_ITEMS = [
     "Sleeping Bags"
 ]
 
-ALLOWED_PRIORITIES = [
-    "Critical",
-    "High",
-    "Medium",
-    "Low"
-]
+ALLOWED_PRIORITIES = ["Critical", "High", "Medium", "Low"]
 
-ALLOWED_SHELTER_STATUSES = [
-    "Active",
-    "At Capacity",
-    "Closed"
-]
+ALLOWED_SHELTER_STATUSES = ["Active", "At Capacity", "Closed"]
 
 ALLOWED_DELIVERY_STATUSES = [
     "Awaiting Assignment",
@@ -65,7 +57,6 @@ ALLOWED_DELIVERY_STATUSES = [
 def decimal_to_number(value):
     if isinstance(value, Decimal):
         return int(value) if value % 1 == 0 else float(value)
-
     raise TypeError
 
 
@@ -124,6 +115,17 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def serialize_map(data):
+    return {
+        key: serializer.serialize(value)
+        for key, value in data.items()
+    }
+
+
+def get_error_code(error):
+    return error.response.get("Error", {}).get("Code", "")
+
+
 # ============================================================
 # SHELTERS
 # ============================================================
@@ -149,13 +151,8 @@ def create_shelter(event):
             })
 
         required_fields = [
-            "name",
-            "location",
-            "peopleSupported",
-            "status",
-            "priority",
-            "contactPhone",
-            "contactEmail"
+            "name", "location", "peopleSupported",
+            "status", "priority", "contactPhone", "contactEmail"
         ]
 
         missing = [
@@ -170,16 +167,11 @@ def create_shelter(event):
                 "error": f"Missing fields: {', '.join(missing)}"
             })
 
-        name = str(data["name"]).strip()
-        location = str(data["location"]).strip()
-
         if not valid_positive_integer(data["peopleSupported"]):
             return response(400, {
                 "success": False,
                 "error": "People supported must be a positive whole number"
             })
-
-        people = int(data["peopleSupported"])
 
         if data["status"] not in ALLOWED_SHELTER_STATUSES:
             return response(400, {
@@ -198,9 +190,9 @@ def create_shelter(event):
         shelter = {
             "shelterId": shelter_id,
             "id": shelter_id,
-            "name": name,
-            "location": location,
-            "peopleSupported": people,
+            "name": str(data["name"]).strip(),
+            "location": str(data["location"]).strip(),
+            "peopleSupported": int(data["peopleSupported"]),
             "status": data["status"],
             "priority": data["priority"],
             "contactName": str(
@@ -229,16 +221,14 @@ def create_shelter(event):
         })
 
     except ClientError as error:
-        print(f"DynamoDB error: {error}")
-
+        print(f"Shelter DynamoDB error: {error}")
         return response(500, {
             "success": False,
             "error": "Unable to save shelter"
         })
 
     except Exception as error:
-        print(f"Unexpected error: {error}")
-
+        print(f"Unexpected shelter error: {error}")
         return response(500, {
             "success": False,
             "error": "An unexpected error occurred"
@@ -270,10 +260,7 @@ def create_request(event):
             })
 
         required_fields = [
-            "shelterId",
-            "item",
-            "qtyRequested",
-            "priority"
+            "shelterId", "item", "qtyRequested", "priority"
         ]
 
         missing = [
@@ -308,15 +295,11 @@ def create_request(event):
                 "error": "Invalid request item"
             })
 
-        quantity = data["qtyRequested"]
-
-        if not valid_positive_integer(quantity):
+        if not valid_positive_integer(data["qtyRequested"]):
             return response(400, {
                 "success": False,
                 "error": "Quantity must be a positive whole number"
             })
-
-        quantity = int(quantity)
 
         priority = str(data["priority"]).strip()
 
@@ -333,7 +316,7 @@ def create_request(event):
             "id": request_id,
             "shelterId": shelter_id,
             "item": item,
-            "qtyRequested": quantity,
+            "qtyRequested": int(data["qtyRequested"]),
             "qtyAllocated": 0,
             "qtyFulfilled": 0,
             "priority": priority,
@@ -360,16 +343,14 @@ def create_request(event):
         })
 
     except ClientError as error:
-        print(f"DynamoDB error: {error}")
-
+        print(f"Request DynamoDB error: {error}")
         return response(500, {
             "success": False,
             "error": "Unable to save request"
         })
 
     except Exception as error:
-        print(f"Unexpected error: {error}")
-
+        print(f"Unexpected request error: {error}")
         return response(500, {
             "success": False,
             "error": "An unexpected error occurred"
@@ -405,12 +386,7 @@ def create_donation(event):
                 "error": "Request body is required"
             })
 
-        required = [
-            "volunteerId",
-            "item",
-            "qty",
-            "location"
-        ]
+        required = ["volunteerId", "item", "qty", "location"]
 
         missing = [
             field for field in required
@@ -440,8 +416,6 @@ def create_donation(event):
                 "error": "Quantity must be a positive whole number"
             })
 
-        quantity = int(data["qty"])
-
         volunteer_result = volunteers_table.get_item(
             Key={"volunteerId": volunteer_id}
         )
@@ -459,7 +433,7 @@ def create_donation(event):
             "id": donation_id,
             "volunteerId": volunteer_id,
             "item": item,
-            "qty": quantity,
+            "qty": int(data["qty"]),
             "location": location,
             "date": datetime.now(timezone.utc).date().isoformat(),
             "verification": "Pending",
@@ -477,23 +451,15 @@ def create_donation(event):
             "donation": donation
         })
 
-    except (ValueError, TypeError):
-        return response(400, {
-            "success": False,
-            "error": "Quantity must be a valid whole number"
-        })
-
     except ClientError as error:
-        print(f"DynamoDB error: {error}")
-
+        print(f"Donation DynamoDB error: {error}")
         return response(500, {
             "success": False,
             "error": "Unable to record donation"
         })
 
     except Exception as error:
-        print(f"Unexpected error: {error}")
-
+        print(f"Unexpected donation error: {error}")
         return response(500, {
             "success": False,
             "error": "An unexpected error occurred"
@@ -510,11 +476,7 @@ def verify_donation(event):
                 "error": "Request body is required"
             })
 
-        donation_id = str(
-            data.get("donationId") or ""
-        ).strip()
-
-        verification = data.get("verification")
+        donation_id = str(data.get("donationId") or "").strip()
 
         if not donation_id:
             return response(400, {
@@ -522,7 +484,7 @@ def verify_donation(event):
                 "error": "Donation ID is required"
             })
 
-        if verification != "Verified":
+        if data.get("verification") != "Verified":
             return response(400, {
                 "success": False,
                 "error": "Only verification as Verified is supported"
@@ -555,11 +517,9 @@ def verify_donation(event):
                 {
                     "Update": {
                         "TableName": "WinterAid_Donations",
-                        "Key": {
-                            "donationId": {
-                                "S": donation_id
-                            }
-                        },
+                        "Key": serialize_map({
+                            "donationId": donation_id
+                        }),
                         "UpdateExpression": (
                             "SET #verification = :verified, "
                             "#verifiedAt = :now"
@@ -571,34 +531,29 @@ def verify_donation(event):
                             "#verification": "verification",
                             "#verifiedAt": "verifiedAt"
                         },
-                        "ExpressionAttributeValues": {
-                            ":verified": {"S": "Verified"},
-                            ":pending": {"S": "Pending"},
-                            ":now": {"S": verified_at}
-                        }
+                        "ExpressionAttributeValues": serialize_map({
+                            ":verified": "Verified",
+                            ":pending": "Pending",
+                            ":now": verified_at
+                        })
                     }
                 },
                 {
                     "Update": {
                         "TableName": "WinterAid_Inventory",
-                        "Key": {
-                            "item": {"S": item}
-                        },
+                        "Key": serialize_map({"item": item}),
                         "UpdateExpression": (
-                            "ADD #totalCollected :qty, "
-                            "#available :qty"
+                            "ADD #totalCollected :qty, #available :qty"
                         ),
-                        "ConditionExpression": (
-                            "attribute_exists(#item)"
-                        ),
+                        "ConditionExpression": "attribute_exists(#item)",
                         "ExpressionAttributeNames": {
                             "#item": "item",
                             "#totalCollected": "totalCollected",
                             "#available": "available"
                         },
-                        "ExpressionAttributeValues": {
-                            ":qty": {"N": str(quantity)}
-                        }
+                        "ExpressionAttributeValues": serialize_map({
+                            ":qty": quantity
+                        })
                     }
                 }
             ]
@@ -614,13 +569,9 @@ def verify_donation(event):
         })
 
     except ClientError as error:
-        code = error.response.get(
-            "Error", {}
-        ).get("Code", "")
-
         print(f"DynamoDB verification error: {error}")
 
-        if code == "TransactionCanceledException":
+        if get_error_code(error) == "TransactionCanceledException":
             return response(409, {
                 "success": False,
                 "error": (
@@ -636,8 +587,7 @@ def verify_donation(event):
         })
 
     except Exception as error:
-        print(f"Unexpected error: {error}")
-
+        print(f"Unexpected verification error: {error}")
         return response(500, {
             "success": False,
             "error": "An unexpected error occurred"
@@ -651,9 +601,7 @@ def verify_donation(event):
 def get_inventory():
     inventory = get_all_items(inventory_table)
 
-    inventory.sort(
-        key=lambda item: item.get("item", "")
-    )
+    inventory.sort(key=lambda item: item.get("item", ""))
 
     return response(200, {
         "success": True,
@@ -663,7 +611,114 @@ def get_inventory():
 
 
 # ============================================================
-# DELIVERIES
+# DELIVERY HELPERS
+# ============================================================
+
+def aggregate_delivery_items(items):
+    totals = {}
+
+    for line in items:
+        item = line["item"]
+        totals[item] = totals.get(item, 0) + int(line["qty"])
+
+    return totals
+
+
+def request_status_after_allocation(request_item, new_allocated):
+    requested = int(request_item.get("qtyRequested", 0))
+
+    if new_allocated >= requested:
+        return "Approved"
+
+    return "Partially Fulfilled"
+
+
+def request_status_after_fulfilment(request_item, new_fulfilled):
+    requested = int(request_item.get("qtyRequested", 0))
+
+    if new_fulfilled >= requested:
+        return "Fulfilled"
+
+    return "Partially Fulfilled"
+
+
+def build_request_allocations(shelter_id, request_ids, item_totals):
+    """
+    Distributes delivery quantities across linked requests.
+
+    A delivery quantity is assigned to requests in requestIds order.
+    Any excess quantity remains unlinked to a shelter request.
+    """
+
+    allocations = []
+    request_updates = []
+    remaining_by_item = dict(item_totals)
+
+    seen = set()
+
+    for request_id in request_ids:
+        request_id = str(request_id).strip()
+
+        if not request_id or request_id in seen:
+            continue
+
+        seen.add(request_id)
+
+        result = requests_table.get_item(
+            Key={"requestId": request_id}
+        )
+
+        request_item = result.get("Item")
+
+        if not request_item:
+            raise ValueError(f"Request not found: {request_id}")
+
+        if request_item.get("shelterId") != shelter_id:
+            raise ValueError(
+                f"Request {request_id} does not belong to this shelter"
+            )
+
+        item = request_item.get("item")
+        remaining_delivery = remaining_by_item.get(item, 0)
+
+        if remaining_delivery <= 0:
+            continue
+
+        requested = int(request_item.get("qtyRequested", 0))
+        allocated = int(request_item.get("qtyAllocated", 0))
+        fulfilled = int(request_item.get("qtyFulfilled", 0))
+
+        outstanding = max(0, requested - allocated)
+
+        quantity = min(remaining_delivery, outstanding)
+
+        if quantity <= 0:
+            continue
+
+        new_allocated = allocated + quantity
+
+        allocations.append({
+            "requestId": request_id,
+            "item": item,
+            "qty": quantity
+        })
+
+        request_updates.append({
+            "requestId": request_id,
+            "oldAllocated": allocated,
+            "newAllocated": new_allocated,
+            "status": request_status_after_allocation(
+                request_item, new_allocated
+            )
+        })
+
+        remaining_by_item[item] -= quantity
+
+    return allocations, request_updates
+
+
+# ============================================================
+# DELIVERIES - GET
 # ============================================================
 
 def get_deliveries():
@@ -681,6 +736,10 @@ def get_deliveries():
     })
 
 
+# ============================================================
+# DELIVERIES - CREATE
+# ============================================================
+
 def create_delivery(event):
     try:
         data = parse_body(event)
@@ -692,10 +751,10 @@ def create_delivery(event):
             })
 
         shelter_id = str(data.get("shelterId") or "").strip()
-        items = data.get("items")
         scheduled_date = str(
             data.get("scheduledDate") or ""
         ).strip()
+        items = data.get("items")
 
         if not shelter_id or not scheduled_date:
             return response(400, {
@@ -729,7 +788,7 @@ def create_delivery(event):
                 })
 
             item = str(line.get("item") or "").strip()
-            qty = line.get("qty")
+            quantity = line.get("qty")
 
             if item not in ALLOWED_ITEMS:
                 return response(400, {
@@ -737,7 +796,7 @@ def create_delivery(event):
                     "error": f"Invalid delivery item: {item}"
                 })
 
-            if not valid_positive_integer(qty):
+            if not valid_positive_integer(quantity):
                 return response(400, {
                     "success": False,
                     "error": "Item quantity must be a positive whole number"
@@ -745,8 +804,10 @@ def create_delivery(event):
 
             validated_items.append({
                 "item": item,
-                "qty": int(qty)
+                "qty": int(quantity)
             })
+
+        item_totals = aggregate_delivery_items(validated_items)
 
         request_ids = data.get("requestIds") or []
 
@@ -760,16 +821,63 @@ def create_delivery(event):
             data.get("volunteerId") or ""
         ).strip()
 
+        volunteer = None
+
         if volunteer_id:
             volunteer_result = volunteers_table.get_item(
                 Key={"volunteerId": volunteer_id}
             )
 
-            if "Item" not in volunteer_result:
+            volunteer = volunteer_result.get("Item")
+
+            if not volunteer:
                 return response(404, {
                     "success": False,
                     "error": "Volunteer not found"
                 })
+
+            if volunteer.get("availability") != "Available":
+                return response(409, {
+                    "success": False,
+                    "error": "Selected volunteer is not available"
+                })
+
+        # Read inventory and validate stock before transaction.
+        inventory_records = {}
+
+        for item, quantity in item_totals.items():
+            result = inventory_table.get_item(
+                Key={"item": item}
+            )
+
+            inventory = result.get("Item")
+
+            if not inventory:
+                return response(404, {
+                    "success": False,
+                    "error": f"Inventory record not found: {item}"
+                })
+
+            available = int(inventory.get("available", 0))
+
+            if available < quantity:
+                return response(409, {
+                    "success": False,
+                    "error": (
+                        f"Insufficient {item}. "
+                        f"Available: {available}, requested: {quantity}"
+                    )
+                })
+
+            inventory_records[item] = inventory
+
+        request_allocations, request_updates = (
+            build_request_allocations(
+                shelter_id,
+                request_ids,
+                item_totals
+            )
+        )
 
         delivery_id = f"DEL-{uuid.uuid4().hex[:8].upper()}"
 
@@ -786,28 +894,118 @@ def create_delivery(event):
             "items": validated_items,
             "scheduledDate": scheduled_date,
             "status": status,
-            "requestIds": request_ids,
+            "requestIds": list(dict.fromkeys(request_ids)),
+            "requestAllocations": request_allocations,
             "createdAt": now_iso()
         }
 
         if data.get("allocationId"):
-            delivery["allocationId"] = str(
-                data["allocationId"]
-            )
+            delivery["allocationId"] = str(data["allocationId"])
 
-        deliveries_table.put_item(
-            Item=delivery,
-            ConditionExpression="attribute_not_exists(deliveryId)"
+        transactions = []
+
+        # Reserve inventory: available decreases, allocated increases.
+        for item, quantity in item_totals.items():
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Inventory",
+                    "Key": serialize_map({"item": item}),
+                    "UpdateExpression": (
+                        "SET #available = #available - :qty, "
+                        "#allocated = if_not_exists(#allocated, :zero) + :qty"
+                    ),
+                    "ConditionExpression": "#available >= :qty",
+                    "ExpressionAttributeNames": {
+                        "#available": "available",
+                        "#allocated": "allocated"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":qty": quantity,
+                        ":zero": 0
+                    })
+                }
+            })
+
+        # Increase request allocated quantities.
+        for update in request_updates:
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Requests",
+                    "Key": serialize_map({
+                        "requestId": update["requestId"]
+                    }),
+                    "UpdateExpression": (
+                        "SET #qtyAllocated = :newAllocated, "
+                        "#status = :status"
+                    ),
+                    "ConditionExpression": "#qtyAllocated = :oldAllocated",
+                    "ExpressionAttributeNames": {
+                        "#qtyAllocated": "qtyAllocated",
+                        "#status": "status"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":newAllocated": update["newAllocated"],
+                        ":oldAllocated": update["oldAllocated"],
+                        ":status": update["status"]
+                    })
+                }
+            })
+
+        # Assign volunteer as part of the same transaction.
+        if volunteer_id:
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Volunteers",
+                    "Key": serialize_map({
+                        "volunteerId": volunteer_id
+                    }),
+                    "UpdateExpression": "SET #availability = :assigned",
+                    "ConditionExpression": "#availability = :available",
+                    "ExpressionAttributeNames": {
+                        "#availability": "availability"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":assigned": "Assigned",
+                        ":available": "Available"
+                    })
+                }
+            })
+
+        transactions.append({
+            "Put": {
+                "TableName": "WinterAid_Deliveries",
+                "Item": serialize_map(delivery),
+                "ConditionExpression": "attribute_not_exists(deliveryId)"
+            }
+        })
+
+        dynamodb_client.transact_write_items(
+            TransactItems=transactions
         )
 
         return response(201, {
             "success": True,
-            "message": "Delivery created successfully",
+            "message": "Delivery created and inventory reserved successfully",
             "delivery": delivery
         })
 
+    except ValueError as error:
+        return response(400, {
+            "success": False,
+            "error": str(error)
+        })
+
     except ClientError as error:
-        print(f"DynamoDB delivery error: {error}")
+        print(f"Delivery creation transaction error: {error}")
+
+        if get_error_code(error) == "TransactionCanceledException":
+            return response(409, {
+                "success": False,
+                "error": (
+                    "Delivery could not be created. Stock or volunteer "
+                    "availability may have changed. Refresh and try again."
+                )
+            })
 
         return response(500, {
             "success": False,
@@ -815,13 +1013,17 @@ def create_delivery(event):
         })
 
     except Exception as error:
-        print(f"Unexpected delivery error: {error}")
+        print(f"Unexpected delivery creation error: {error}")
 
         return response(500, {
             "success": False,
             "error": "An unexpected error occurred"
         })
 
+
+# ============================================================
+# DELIVERIES - UPDATE
+# ============================================================
 
 def update_delivery(event):
     try:
@@ -855,97 +1057,362 @@ def update_delivery(event):
                 "error": "Delivery not found"
             })
 
-        updates = {}
+        current_status = delivery.get("status")
+        current_volunteer = delivery.get("volunteerId") or ""
 
-        volunteer_id = data.get("volunteerId")
-        status = data.get("status")
+        if current_status == "Completed":
+            return response(409, {
+                "success": False,
+                "error": "Completed deliveries cannot be changed"
+            })
 
-        if volunteer_id is not None:
-            volunteer_id = str(volunteer_id).strip()
+        requested_volunteer = data.get("volunteerId")
+        requested_status = data.get("status")
 
-            if not volunteer_id:
+        new_volunteer = current_volunteer
+
+        if requested_volunteer is not None:
+            new_volunteer = str(requested_volunteer).strip()
+
+            if not new_volunteer:
                 return response(400, {
                     "success": False,
                     "error": "Volunteer ID cannot be empty"
                 })
 
+        new_status = requested_status or current_status
+
+        if new_status not in ALLOWED_DELIVERY_STATUSES:
+            return response(400, {
+                "success": False,
+                "error": "Invalid delivery status"
+            })
+
+        if new_status in ["Assigned", "In Progress", "Completed"] and not new_volunteer:
+            return response(400, {
+                "success": False,
+                "error": "Assign a volunteer before updating this status"
+            })
+
+        if new_volunteer and new_volunteer != current_volunteer:
             volunteer_result = volunteers_table.get_item(
-                Key={"volunteerId": volunteer_id}
+                Key={"volunteerId": new_volunteer}
             )
 
-            if "Item" not in volunteer_result:
+            new_volunteer_record = volunteer_result.get("Item")
+
+            if not new_volunteer_record:
                 return response(404, {
                     "success": False,
                     "error": "Volunteer not found"
                 })
 
-            updates["volunteerId"] = volunteer_id
-
-            if status is None:
-                status = "Assigned"
-
-        if status is not None:
-            if status not in ALLOWED_DELIVERY_STATUSES:
-                return response(400, {
+            if new_volunteer_record.get("availability") != "Available":
+                return response(409, {
                     "success": False,
-                    "error": "Invalid delivery status"
+                    "error": "Selected volunteer is not available"
                 })
 
-            if status in ["Assigned", "In Progress"] and not (
-                volunteer_id or delivery.get("volunteerId")
-            ):
-                return response(400, {
-                    "success": False,
-                    "error": "Assign a volunteer before updating this status"
-                })
+        # ----------------------------------------------------
+        # COMPLETION TRANSACTION
+        # ----------------------------------------------------
 
-            updates["status"] = status
-
-        if not updates:
-            return response(400, {
-                "success": False,
-                "error": "No valid delivery updates provided"
-            })
-
-        expression_parts = []
-        names = {}
-        values = {}
-
-        for index, (field, value) in enumerate(updates.items()):
-            name_key = f"#field{index}"
-            value_key = f":value{index}"
-
-            names[name_key] = field
-            values[value_key] = value
-
-            expression_parts.append(
-                f"{name_key} = {value_key}"
+        if new_status == "Completed":
+            item_totals = aggregate_delivery_items(
+                delivery.get("items", [])
             )
 
-        names["#updatedAt"] = "updatedAt"
-        values[":updatedAt"] = now_iso()
+            transactions = []
 
-        expression_parts.append(
-            "#updatedAt = :updatedAt"
+            # Move stock from allocated to delivered.
+            for item, quantity in item_totals.items():
+                transactions.append({
+                    "Update": {
+                        "TableName": "WinterAid_Inventory",
+                        "Key": serialize_map({"item": item}),
+                        "UpdateExpression": (
+                            "SET #allocated = #allocated - :qty, "
+                            "#delivered = if_not_exists(#delivered, :zero) + :qty"
+                        ),
+                        "ConditionExpression": "#allocated >= :qty",
+                        "ExpressionAttributeNames": {
+                            "#allocated": "allocated",
+                            "#delivered": "delivered"
+                        },
+                        "ExpressionAttributeValues": serialize_map({
+                            ":qty": quantity,
+                            ":zero": 0
+                        })
+                    }
+                })
+
+            # Fulfil only the exact quantities allocated to each request.
+            request_allocations = delivery.get(
+                "requestAllocations", []
+            )
+
+            for allocation in request_allocations:
+                request_id = allocation["requestId"]
+                quantity = int(allocation["qty"])
+
+                request_result = requests_table.get_item(
+                    Key={"requestId": request_id}
+                )
+
+                request_item = request_result.get("Item")
+
+                if not request_item:
+                    raise ValueError(
+                        f"Linked request not found: {request_id}"
+                    )
+
+                old_fulfilled = int(
+                    request_item.get("qtyFulfilled", 0)
+                )
+
+                new_fulfilled = old_fulfilled + quantity
+
+                allocated = int(
+                    request_item.get("qtyAllocated", 0)
+                )
+
+                if new_fulfilled > allocated:
+                    raise ValueError(
+                        f"Request {request_id} has insufficient allocated quantity"
+                    )
+
+                new_request_status = request_status_after_fulfilment(
+                    request_item,
+                    new_fulfilled
+                )
+
+                transactions.append({
+                    "Update": {
+                        "TableName": "WinterAid_Requests",
+                        "Key": serialize_map({
+                            "requestId": request_id
+                        }),
+                        "UpdateExpression": (
+                            "SET #qtyFulfilled = :newFulfilled, "
+                            "#status = :status"
+                        ),
+                        "ConditionExpression": (
+                            "#qtyFulfilled = :oldFulfilled "
+                            "AND #qtyAllocated >= :newFulfilled"
+                        ),
+                        "ExpressionAttributeNames": {
+                            "#qtyFulfilled": "qtyFulfilled",
+                            "#qtyAllocated": "qtyAllocated",
+                            "#status": "status"
+                        },
+                        "ExpressionAttributeValues": serialize_map({
+                            ":newFulfilled": new_fulfilled,
+                            ":oldFulfilled": old_fulfilled,
+                            ":status": new_request_status
+                        })
+                    }
+                })
+
+            # Determine whether this volunteer has another active delivery.
+            other_active_deliveries = []
+
+            if new_volunteer:
+                other_active_deliveries = [
+                    d for d in get_all_items(deliveries_table)
+                    if d.get("deliveryId") != delivery_id
+                    and d.get("volunteerId") == new_volunteer
+                    and d.get("status") in [
+                        "Assigned", "In Progress", "Delayed"
+                    ]
+                ]
+
+            volunteer_availability = (
+                "Assigned" if other_active_deliveries
+                else "Available"
+            )
+
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Volunteers",
+                    "Key": serialize_map({
+                        "volunteerId": new_volunteer
+                    }),
+                    "UpdateExpression": (
+                        "SET #availability = :availability "
+                        "ADD #completedDeliveries :one"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#availability": "availability",
+                        "#completedDeliveries": "completedDeliveries"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":availability": volunteer_availability,
+                        ":one": 1
+                    })
+                }
+            })
+
+            # Delivery status update is conditional to prevent double completion.
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Deliveries",
+                    "Key": serialize_map({
+                        "deliveryId": delivery_id
+                    }),
+                    "UpdateExpression": (
+                        "SET #status = :completed, #updatedAt = :updatedAt"
+                    ),
+                    "ConditionExpression": (
+                        "#status <> :completed"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#status": "status",
+                        "#updatedAt": "updatedAt"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":completed": "Completed",
+                        ":updatedAt": now_iso()
+                    })
+                }
+            })
+
+            dynamodb_client.transact_write_items(
+                TransactItems=transactions
+            )
+
+            updated = deliveries_table.get_item(
+                Key={"deliveryId": delivery_id}
+            )["Item"]
+
+            return response(200, {
+                "success": True,
+                "message": (
+                    "Delivery completed. Inventory, requests and "
+                    "volunteer records updated successfully."
+                ),
+                "delivery": updated
+            })
+
+        # ----------------------------------------------------
+        # ASSIGNMENT / NORMAL STATUS UPDATE
+        # ----------------------------------------------------
+
+        transactions = []
+
+        if new_volunteer != current_volunteer:
+            # Release the previous volunteer only if they have no other
+            # active deliveries.
+            if current_volunteer:
+                other_old_deliveries = [
+                    d for d in get_all_items(deliveries_table)
+                    if d.get("deliveryId") != delivery_id
+                    and d.get("volunteerId") == current_volunteer
+                    and d.get("status") in [
+                        "Assigned", "In Progress", "Delayed"
+                    ]
+                ]
+
+                if not other_old_deliveries:
+                    transactions.append({
+                        "Update": {
+                            "TableName": "WinterAid_Volunteers",
+                            "Key": serialize_map({
+                                "volunteerId": current_volunteer
+                            }),
+                            "UpdateExpression": (
+                                "SET #availability = :available"
+                            ),
+                            "ExpressionAttributeNames": {
+                                "#availability": "availability"
+                            },
+                            "ExpressionAttributeValues": serialize_map({
+                                ":available": "Available"
+                            })
+                        }
+                    })
+
+            transactions.append({
+                "Update": {
+                    "TableName": "WinterAid_Volunteers",
+                    "Key": serialize_map({
+                        "volunteerId": new_volunteer
+                    }),
+                    "UpdateExpression": (
+                        "SET #availability = :assigned"
+                    ),
+                    "ConditionExpression": (
+                        "#availability = :available"
+                    ),
+                    "ExpressionAttributeNames": {
+                        "#availability": "availability"
+                    },
+                    "ExpressionAttributeValues": serialize_map({
+                        ":assigned": "Assigned",
+                        ":available": "Available"
+                    })
+                }
+            })
+
+        transactions.append({
+            "Update": {
+                "TableName": "WinterAid_Deliveries",
+                "Key": serialize_map({
+                    "deliveryId": delivery_id
+                }),
+                "UpdateExpression": (
+                    "SET #status = :status, "
+                    "#volunteerId = :volunteerId, "
+                    "#updatedAt = :updatedAt"
+                ),
+                "ConditionExpression": (
+                    "#status <> :completed"
+                ),
+                "ExpressionAttributeNames": {
+                    "#status": "status",
+                    "#volunteerId": "volunteerId",
+                    "#updatedAt": "updatedAt"
+                },
+                "ExpressionAttributeValues": serialize_map({
+                    ":status": new_status,
+                    ":volunteerId": new_volunteer,
+                    ":updatedAt": now_iso(),
+                    ":completed": "Completed"
+                })
+            }
+        })
+
+        dynamodb_client.transact_write_items(
+            TransactItems=transactions
         )
 
-        update_result = deliveries_table.update_item(
-            Key={"deliveryId": delivery_id},
-            UpdateExpression="SET " + ", ".join(expression_parts),
-            ExpressionAttributeNames=names,
-            ExpressionAttributeValues=values,
-            ConditionExpression="attribute_exists(deliveryId)",
-            ReturnValues="ALL_NEW"
-        )
+        updated = deliveries_table.get_item(
+            Key={"deliveryId": delivery_id}
+        )["Item"]
 
         return response(200, {
             "success": True,
             "message": "Delivery updated successfully",
-            "delivery": update_result["Attributes"]
+            "delivery": updated
+        })
+
+    except ValueError as error:
+        return response(400, {
+            "success": False,
+            "error": str(error)
         })
 
     except ClientError as error:
-        print(f"DynamoDB delivery update error: {error}")
+        print(f"Delivery update transaction error: {error}")
+
+        if get_error_code(error) == "TransactionCanceledException":
+            return response(409, {
+                "success": False,
+                "error": (
+                    "Delivery update failed. Stock, request quantities, "
+                    "or volunteer availability may have changed. "
+                    "Refresh and try again."
+                )
+            })
 
         return response(500, {
             "success": False,
@@ -953,7 +1420,7 @@ def update_delivery(event):
         })
 
     except Exception as error:
-        print(f"Unexpected delivery error: {error}")
+        print(f"Unexpected delivery update error: {error}")
 
         return response(500, {
             "success": False,
@@ -975,66 +1442,35 @@ def lambda_handler(event, context):
 
         path = event.get("rawPath", "")
 
-        # -------------------------
-        # SHELTERS
-        # -------------------------
-
         if path == "/shelters":
-
             if method == "GET":
                 return get_shelters()
-
             if method == "POST":
                 return create_shelter(event)
 
-        # -------------------------
-        # REQUESTS
-        # -------------------------
-
         elif path == "/requests":
-
             if method == "GET":
                 return get_requests()
-
             if method == "POST":
                 return create_request(event)
 
-        # -------------------------
-        # DONATIONS
-        # -------------------------
-
         elif path == "/donations":
-
             if method == "GET":
                 return get_donations()
-
             if method == "POST":
                 return create_donation(event)
-
             if method == "PATCH":
                 return verify_donation(event)
 
-        # -------------------------
-        # INVENTORY
-        # -------------------------
-
         elif path == "/inventory":
-
             if method == "GET":
                 return get_inventory()
 
-        # -------------------------
-        # DELIVERIES
-        # -------------------------
-
         elif path == "/deliveries":
-
             if method == "GET":
                 return get_deliveries()
-
             if method == "POST":
                 return create_delivery(event)
-
             if method == "PATCH":
                 return update_delivery(event)
 
@@ -1044,7 +1480,7 @@ def lambda_handler(event, context):
         })
 
     except Exception as error:
-        print(f"Lambda error: {error}")
+        print(f"Lambda handler error: {error}")
 
         return response(500, {
             "success": False,

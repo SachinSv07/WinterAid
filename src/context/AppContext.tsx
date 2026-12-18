@@ -34,6 +34,9 @@ import {
   createDonation,
   getDonations,
   getInventory,
+  getDeliveries,
+  createDelivery as createDeliveryApi,
+  updateDelivery as updateDeliveryApi,
   verifyDonation as verifyDonationApi,
 } from '../lib/api'
 
@@ -53,6 +56,14 @@ interface RecordDonationInput {
   qty: number
   location: string
   notes: string
+}
+
+interface CreateDeliveryInput {
+  shelterId: string
+  volunteerId?: string
+  items: LineItem[]
+  scheduledDate: string
+  requestIds: string[]
 }
 
 interface Actions {
@@ -82,15 +93,19 @@ interface Actions {
 
   rejectRecommendation: (id: string) => ActionResult
 
+  createDelivery: (
+    input: CreateDeliveryInput
+  ) => Promise<ActionResult>
+
   assignVolunteer: (
     deliveryId: string,
     volunteerId: string
-  ) => ActionResult
+  ) => Promise<ActionResult>
 
   updateDeliveryStatus: (
     id: string,
     status: DeliveryStatus
-  ) => ActionResult
+  ) => Promise<ActionResult>
 
   setVolunteerAvailability: (
     id: string,
@@ -212,6 +227,15 @@ export function AppProvider({
       'Could not load inventory from AWS'
     )
 
+    loadData(
+      getDeliveries,
+      (currentState, deliveries) => ({
+        ...currentState,
+        deliveries,
+      }),
+      'Could not load deliveries from AWS'
+    )
+
     return () => {
       cancelled = true
     }
@@ -235,13 +259,111 @@ export function AppProvider({
       return output.result
     }
 
-    // Save shelter to AWS before updating dashboard state.
+    // Create delivery and save it to AWS first.
+    const addDelivery = async (
+      input: CreateDeliveryInput
+    ): Promise<ActionResult> => {
+      try {
+        const delivery = await createDeliveryApi(input)
+        const at = Date.now()
+
+        const addRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            deliveries: [
+              delivery,
+              ...currentState.deliveries.filter(
+                (item) => item.id !== delivery.id
+              ),
+            ],
+            activity: [
+              {
+                id: `A-${at}-${currentState.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'Delivery',
+                actor: 'Coordinator',
+                description: `Created delivery ${delivery.id} for shelter ${delivery.shelterId}`,
+              },
+              ...currentState.activity,
+            ],
+          },
+          result: {
+            ok: true,
+            message: 'Delivery created successfully',
+            id: delivery.id,
+          },
+        })
+
+        const output = addRule(ref.current, at)
+
+        ref.current = output.state
+        dispatch({ rule: addRule, at })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        console.error('Failed to create delivery:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to create delivery'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
+    // Run a local business rule only after AWS confirms the operation.
+    const persistDeliveryAction = async (
+      rule: rules.Rule,
+      saveToAws: () => Promise<unknown>
+    ): Promise<ActionResult> => {
+      const at = Date.now()
+
+      const validation = rule(ref.current, at)
+
+      if (!validation.result.ok) {
+        toast(validation.result.message, 'error')
+        return validation.result
+      }
+
+      try {
+        await saveToAws()
+
+        const output = rule(ref.current, at)
+
+        if (!output.result.ok) {
+          toast(
+            'AWS was updated, but local state could not be updated. Refresh the page.',
+            'error'
+          )
+          return output.result
+        }
+
+        ref.current = output.state
+        dispatch({ rule, at })
+
+        toast(output.result.message, 'success')
+        return output.result
+      } catch (error) {
+        console.error('Delivery update failed:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to update delivery in AWS'
+
+        toast(message, 'error')
+        return { ok: false, message }
+      }
+    }
+
     const addShelter = async (
       input: Omit<Shelter, 'id' | 'lastUpdated'>
     ): Promise<ActionResult> => {
       try {
         const shelter = await createShelter(input)
-
         const at = Date.now()
 
         const addRule: rules.Rule = (currentState) => ({
@@ -291,7 +413,6 @@ export function AppProvider({
       }
     }
 
-    // Save request to AWS before updating dashboard state.
     const addRequest = async (
       input: CreateRequestInput
     ): Promise<ActionResult> => {
@@ -353,7 +474,6 @@ export function AppProvider({
       }
     }
 
-    // Save donation to AWS. Pending donations do not increase inventory.
     const addDonation = async (
       input: RecordDonationInput
     ): Promise<ActionResult> => {
@@ -412,7 +532,6 @@ export function AppProvider({
       }
     }
 
-    // Verify donation in AWS, then refresh inventory.
     const confirmDonation = async (
       id: string
     ): Promise<ActionResult> => {
@@ -477,6 +596,34 @@ export function AppProvider({
       }
     }
 
+    const assignVolunteer = async (
+      deliveryId: string,
+      volunteerId: string
+    ): Promise<ActionResult> => {
+      return persistDeliveryAction(
+        rules.assignVolunteer(deliveryId, volunteerId),
+        () =>
+          updateDeliveryApi({
+            deliveryId,
+            volunteerId,
+          })
+      )
+    }
+
+    const updateDeliveryStatus = async (
+      id: string,
+      status: DeliveryStatus
+    ): Promise<ActionResult> => {
+      return persistDeliveryAction(
+        rules.updateDeliveryStatus(id, status),
+        () =>
+          updateDeliveryApi({
+            deliveryId: id,
+            status,
+          })
+      )
+    }
+
     return {
       state,
       page,
@@ -486,6 +633,7 @@ export function AppProvider({
       createRequest: addRequest,
       recordDonation: addDonation,
       verifyDonation: confirmDonation,
+      createDelivery: addDelivery,
 
       updateRequestStatus: (id, status) =>
         exec(rules.updateRequestStatus(id, status)),
@@ -496,11 +644,8 @@ export function AppProvider({
       rejectRecommendation: (id) =>
         exec(rules.rejectRecommendation(id)),
 
-      assignVolunteer: (deliveryId, volunteerId) =>
-        exec(rules.assignVolunteer(deliveryId, volunteerId)),
-
-      updateDeliveryStatus: (id, status) =>
-        exec(rules.updateDeliveryStatus(id, status)),
+      assignVolunteer,
+      updateDeliveryStatus,
 
       setVolunteerAvailability: (id, availability) =>
         exec(rules.setVolunteerAvailability(id, availability)),
