@@ -21,6 +21,7 @@ requests_table = dynamodb.Table("WinterAid_Requests")
 donations_table = dynamodb.Table("WinterAid_Donations")
 inventory_table = dynamodb.Table("WinterAid_Inventory")
 volunteers_table = dynamodb.Table("WinterAid_Volunteers")
+deliveries_table = dynamodb.Table("WinterAid_Deliveries")
 
 
 # ============================================================
@@ -46,6 +47,14 @@ ALLOWED_SHELTER_STATUSES = [
     "Active",
     "At Capacity",
     "Closed"
+]
+
+ALLOWED_DELIVERY_STATUSES = [
+    "Awaiting Assignment",
+    "Assigned",
+    "In Progress",
+    "Completed",
+    "Delayed"
 ]
 
 
@@ -457,7 +466,6 @@ def create_donation(event):
             "notes": str(data.get("notes") or "").strip()
         }
 
-        # Pending donations do not increase inventory.
         donations_table.put_item(
             Item=donation,
             ConditionExpression="attribute_not_exists(donationId)"
@@ -542,7 +550,6 @@ def verify_donation(event):
         quantity = int(donation["qty"])
         verified_at = now_iso()
 
-        # Atomically verify donation and increase inventory.
         dynamodb_client.transact_write_items(
             TransactItems=[
                 {
@@ -565,15 +572,9 @@ def verify_donation(event):
                             "#verifiedAt": "verifiedAt"
                         },
                         "ExpressionAttributeValues": {
-                            ":verified": {
-                                "S": "Verified"
-                            },
-                            ":pending": {
-                                "S": "Pending"
-                            },
-                            ":now": {
-                                "S": verified_at
-                            }
+                            ":verified": {"S": "Verified"},
+                            ":pending": {"S": "Pending"},
+                            ":now": {"S": verified_at}
                         }
                     }
                 },
@@ -581,9 +582,7 @@ def verify_donation(event):
                     "Update": {
                         "TableName": "WinterAid_Inventory",
                         "Key": {
-                            "item": {
-                                "S": item
-                            }
+                            "item": {"S": item}
                         },
                         "UpdateExpression": (
                             "ADD #totalCollected :qty, "
@@ -598,9 +597,7 @@ def verify_donation(event):
                             "#available": "available"
                         },
                         "ExpressionAttributeValues": {
-                            ":qty": {
-                                "N": str(quantity)
-                            }
+                            ":qty": {"N": str(quantity)}
                         }
                     }
                 }
@@ -666,6 +663,305 @@ def get_inventory():
 
 
 # ============================================================
+# DELIVERIES
+# ============================================================
+
+def get_deliveries():
+    deliveries = get_all_items(deliveries_table)
+
+    deliveries.sort(
+        key=lambda delivery: delivery.get("scheduledDate", ""),
+        reverse=True
+    )
+
+    return response(200, {
+        "success": True,
+        "count": len(deliveries),
+        "deliveries": deliveries
+    })
+
+
+def create_delivery(event):
+    try:
+        data = parse_body(event)
+
+        if not data:
+            return response(400, {
+                "success": False,
+                "error": "Request body is required"
+            })
+
+        shelter_id = str(data.get("shelterId") or "").strip()
+        items = data.get("items")
+        scheduled_date = str(
+            data.get("scheduledDate") or ""
+        ).strip()
+
+        if not shelter_id or not scheduled_date:
+            return response(400, {
+                "success": False,
+                "error": "Shelter ID and scheduled date are required"
+            })
+
+        if not isinstance(items, list) or not items:
+            return response(400, {
+                "success": False,
+                "error": "At least one delivery item is required"
+            })
+
+        shelter_result = shelters_table.get_item(
+            Key={"shelterId": shelter_id}
+        )
+
+        if "Item" not in shelter_result:
+            return response(404, {
+                "success": False,
+                "error": "Shelter not found"
+            })
+
+        validated_items = []
+
+        for line in items:
+            if not isinstance(line, dict):
+                return response(400, {
+                    "success": False,
+                    "error": "Invalid delivery item"
+                })
+
+            item = str(line.get("item") or "").strip()
+            qty = line.get("qty")
+
+            if item not in ALLOWED_ITEMS:
+                return response(400, {
+                    "success": False,
+                    "error": f"Invalid delivery item: {item}"
+                })
+
+            if not valid_positive_integer(qty):
+                return response(400, {
+                    "success": False,
+                    "error": "Item quantity must be a positive whole number"
+                })
+
+            validated_items.append({
+                "item": item,
+                "qty": int(qty)
+            })
+
+        request_ids = data.get("requestIds") or []
+
+        if not isinstance(request_ids, list):
+            return response(400, {
+                "success": False,
+                "error": "Request IDs must be a list"
+            })
+
+        volunteer_id = str(
+            data.get("volunteerId") or ""
+        ).strip()
+
+        if volunteer_id:
+            volunteer_result = volunteers_table.get_item(
+                Key={"volunteerId": volunteer_id}
+            )
+
+            if "Item" not in volunteer_result:
+                return response(404, {
+                    "success": False,
+                    "error": "Volunteer not found"
+                })
+
+        delivery_id = f"DEL-{uuid.uuid4().hex[:8].upper()}"
+
+        status = (
+            "Assigned" if volunteer_id
+            else "Awaiting Assignment"
+        )
+
+        delivery = {
+            "deliveryId": delivery_id,
+            "id": delivery_id,
+            "shelterId": shelter_id,
+            "volunteerId": volunteer_id,
+            "items": validated_items,
+            "scheduledDate": scheduled_date,
+            "status": status,
+            "requestIds": request_ids,
+            "createdAt": now_iso()
+        }
+
+        if data.get("allocationId"):
+            delivery["allocationId"] = str(
+                data["allocationId"]
+            )
+
+        deliveries_table.put_item(
+            Item=delivery,
+            ConditionExpression="attribute_not_exists(deliveryId)"
+        )
+
+        return response(201, {
+            "success": True,
+            "message": "Delivery created successfully",
+            "delivery": delivery
+        })
+
+    except ClientError as error:
+        print(f"DynamoDB delivery error: {error}")
+
+        return response(500, {
+            "success": False,
+            "error": "Unable to create delivery"
+        })
+
+    except Exception as error:
+        print(f"Unexpected delivery error: {error}")
+
+        return response(500, {
+            "success": False,
+            "error": "An unexpected error occurred"
+        })
+
+
+def update_delivery(event):
+    try:
+        data = parse_body(event)
+
+        if not data:
+            return response(400, {
+                "success": False,
+                "error": "Request body is required"
+            })
+
+        delivery_id = str(
+            data.get("deliveryId") or ""
+        ).strip()
+
+        if not delivery_id:
+            return response(400, {
+                "success": False,
+                "error": "Delivery ID is required"
+            })
+
+        result = deliveries_table.get_item(
+            Key={"deliveryId": delivery_id}
+        )
+
+        delivery = result.get("Item")
+
+        if not delivery:
+            return response(404, {
+                "success": False,
+                "error": "Delivery not found"
+            })
+
+        updates = {}
+
+        volunteer_id = data.get("volunteerId")
+        status = data.get("status")
+
+        if volunteer_id is not None:
+            volunteer_id = str(volunteer_id).strip()
+
+            if not volunteer_id:
+                return response(400, {
+                    "success": False,
+                    "error": "Volunteer ID cannot be empty"
+                })
+
+            volunteer_result = volunteers_table.get_item(
+                Key={"volunteerId": volunteer_id}
+            )
+
+            if "Item" not in volunteer_result:
+                return response(404, {
+                    "success": False,
+                    "error": "Volunteer not found"
+                })
+
+            updates["volunteerId"] = volunteer_id
+
+            if status is None:
+                status = "Assigned"
+
+        if status is not None:
+            if status not in ALLOWED_DELIVERY_STATUSES:
+                return response(400, {
+                    "success": False,
+                    "error": "Invalid delivery status"
+                })
+
+            if status in ["Assigned", "In Progress"] and not (
+                volunteer_id or delivery.get("volunteerId")
+            ):
+                return response(400, {
+                    "success": False,
+                    "error": "Assign a volunteer before updating this status"
+                })
+
+            updates["status"] = status
+
+        if not updates:
+            return response(400, {
+                "success": False,
+                "error": "No valid delivery updates provided"
+            })
+
+        expression_parts = []
+        names = {}
+        values = {}
+
+        for index, (field, value) in enumerate(updates.items()):
+            name_key = f"#field{index}"
+            value_key = f":value{index}"
+
+            names[name_key] = field
+            values[value_key] = value
+
+            expression_parts.append(
+                f"{name_key} = {value_key}"
+            )
+
+        names["#updatedAt"] = "updatedAt"
+        values[":updatedAt"] = now_iso()
+
+        expression_parts.append(
+            "#updatedAt = :updatedAt"
+        )
+
+        update_result = deliveries_table.update_item(
+            Key={"deliveryId": delivery_id},
+            UpdateExpression="SET " + ", ".join(expression_parts),
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+            ConditionExpression="attribute_exists(deliveryId)",
+            ReturnValues="ALL_NEW"
+        )
+
+        return response(200, {
+            "success": True,
+            "message": "Delivery updated successfully",
+            "delivery": update_result["Attributes"]
+        })
+
+    except ClientError as error:
+        print(f"DynamoDB delivery update error: {error}")
+
+        return response(500, {
+            "success": False,
+            "error": "Unable to update delivery"
+        })
+
+    except Exception as error:
+        print(f"Unexpected delivery error: {error}")
+
+        return response(500, {
+            "success": False,
+            "error": "An unexpected error occurred"
+        })
+
+
+# ============================================================
 # MAIN ROUTER
 # ============================================================
 
@@ -726,6 +1022,21 @@ def lambda_handler(event, context):
 
             if method == "GET":
                 return get_inventory()
+
+        # -------------------------
+        # DELIVERIES
+        # -------------------------
+
+        elif path == "/deliveries":
+
+            if method == "GET":
+                return get_deliveries()
+
+            if method == "POST":
+                return create_delivery(event)
+
+            if method == "PATCH":
+                return update_delivery(event)
 
         return response(404, {
             "success": False,

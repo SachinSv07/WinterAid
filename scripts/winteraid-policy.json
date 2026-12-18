@@ -1,38 +1,38 @@
 {
-    "Version":  "2012-10-17",
-    "Statement":  [
-                      {
-                          "Effect":  "Allow",
-                          "Action":  [
-                                         "dynamodb:GetItem",
-                                         "dynamodb:Scan",
-                                         "dynamodb:Query",
-                                         "dynamodb:PutItem"
-                                     ],
-                          "Resource":  "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Shelters"
-                      },
-                      {
-                          "Effect":  "Allow",
-                          "Action":  [
-                                         "dynamodb:Scan",
-                                         "dynamodb:PutItem"
-                                     ],
-                          "Resource":  "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Requests"
-                      },
-                      {
-                          "Effect":  "Allow",
-                          "Action":  [
-                                         "dynamodb:GetItem",
-                                         "dynamodb:Scan",
-                                         "dynamodb:PutItem",
-                                         "dynamodb:UpdateItem",
-                                         "dynamodb:TransactWriteItems"
-                                     ],
-                          "Resource":  [
-                                           "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Donations",
-                                           "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Inventory",
-                                           "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Volunteers"
-                                       ]
-                      }
-                  ]
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:Query",
+        "dynamodb:PutItem"
+      ],
+      "Resource": "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Shelters"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Scan",
+        "dynamodb:PutItem"
+      ],
+      "Resource": "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Requests"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Scan",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Donations",
+        "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Inventory",
+        "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Volunteers",
+        "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Deliveries"
+      ]
+    }
+  ]
 }
