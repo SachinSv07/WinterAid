@@ -25,21 +25,30 @@ import type {
 
 import { initialState } from '../data'
 import { useToast } from '../components/ui/Toast'
-import { createShelter, getShelters } from '../lib/api'
+import {
+  createShelter,
+  getShelters,
+  createRequest as createRequestApi,
+  getRequests,
+} from '../lib/api'
 import * as rules from './rules'
+
+interface CreateRequestInput {
+  shelterId: string
+  item: ItemType
+  qty: number
+  priority: Priority
+  notes: string
+}
 
 interface Actions {
   addShelter: (
     input: Omit<Shelter, 'id' | 'lastUpdated'>
   ) => Promise<ActionResult>
 
-  createRequest: (input: {
-    shelterId: string
-    item: ItemType
-    qty: number
-    priority: Priority
-    notes: string
-  }) => ActionResult
+  createRequest: (
+    input: CreateRequestInput
+  ) => Promise<ActionResult>
 
   updateRequestStatus: (
     id: string,
@@ -116,7 +125,7 @@ export function AppProvider({
   const ref = useRef(state)
   ref.current = state
 
-  // Load shelters from DynamoDB when the dashboard starts.
+  // Load shelters and requests independently from AWS.
   useEffect(() => {
     let cancelled = false
 
@@ -126,25 +135,20 @@ export function AppProvider({
 
         if (cancelled) return
 
-        const nextState: AppState = {
-          ...ref.current,
-          shelters,
-        }
-
-        const loadRule: rules.Rule = () => ({
-          state: nextState,
+        const loadRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            shelters,
+          },
           result: {
             ok: true,
             message: 'Shelters loaded from AWS',
           },
         })
 
-        ref.current = nextState
-
-        dispatch({
-          rule: loadRule,
-          at: Date.now(),
-        })
+        const at = Date.now()
+        ref.current = loadRule(ref.current, at).state
+        dispatch({ rule: loadRule, at })
       } catch (error) {
         console.error('Failed to load shelters from AWS:', error)
 
@@ -154,7 +158,37 @@ export function AppProvider({
       }
     }
 
+    const loadRequests = async () => {
+      try {
+        const requests = await getRequests()
+
+        if (cancelled) return
+
+        const loadRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+            requests,
+          },
+          result: {
+            ok: true,
+            message: 'Requests loaded from AWS',
+          },
+        })
+
+        const at = Date.now()
+        ref.current = loadRule(ref.current, at).state
+        dispatch({ rule: loadRule, at })
+      } catch (error) {
+        console.error('Failed to load requests from AWS:', error)
+
+        if (!cancelled) {
+          toast('Could not load requests from AWS', 'error')
+        }
+      }
+    }
+
     loadShelters()
+    loadRequests()
 
     return () => {
       cancelled = true
@@ -179,7 +213,7 @@ export function AppProvider({
       return output.result
     }
 
-    // Save the shelter to AWS before updating dashboard state.
+    // Save shelter to AWS before updating dashboard state.
     const addShelter = async (
       input: Omit<Shelter, 'id' | 'lastUpdated'>
     ): Promise<ActionResult> => {
@@ -246,15 +280,83 @@ export function AppProvider({
       }
     }
 
+    // Save request to AWS before updating dashboard state.
+    const addRequest = async (
+      input: CreateRequestInput
+    ): Promise<ActionResult> => {
+      try {
+        const request = await createRequestApi({
+          shelterId: input.shelterId,
+          item: input.item,
+          qtyRequested: input.qty,
+          priority: input.priority,
+          notes: input.notes,
+        })
+
+        const at = Date.now()
+
+        const addRule: rules.Rule = (currentState) => ({
+          state: {
+            ...currentState,
+
+            requests: [
+              request,
+              ...currentState.requests.filter(
+                (item) => item.id !== request.id
+              ),
+            ],
+
+            activity: [
+              {
+                id: `A-${at}-${currentState.activity.length}`,
+                timestamp: new Date(at).toISOString(),
+                type: 'System',
+                actor: 'Coordinator',
+                description: `Created ${request.item} request for shelter ${request.shelterId}`,
+              },
+              ...currentState.activity,
+            ],
+          },
+
+          result: {
+            ok: true,
+            message: 'Request created successfully',
+            id: request.id,
+          },
+        })
+
+        const output = addRule(ref.current, at)
+
+        ref.current = output.state
+        dispatch({ rule: addRule, at })
+
+        toast(output.result.message, 'success')
+
+        return output.result
+      } catch (error) {
+        console.error('Failed to create request:', error)
+
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Failed to create request'
+
+        toast(message, 'error')
+
+        return {
+          ok: false,
+          message,
+        }
+      }
+    }
+
     return {
       state,
       page,
       setPage,
 
       addShelter,
-
-      createRequest: (input) =>
-        exec(rules.createRequest(input)),
+      createRequest: addRequest,
 
       updateRequestStatus: (id, status) =>
         exec(rules.updateRequestStatus(id, status)),

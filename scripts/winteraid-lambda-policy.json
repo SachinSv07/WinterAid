@@ -1,0 +1,23 @@
+{
+    "Version":  "2012-10-17",
+    "Statement":  [
+                      {
+                          "Effect":  "Allow",
+                          "Action":  [
+                                         "dynamodb:GetItem",
+                                         "dynamodb:Scan",
+                                         "dynamodb:Query",
+                                         "dynamodb:PutItem"
+                                     ],
+                          "Resource":  "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Shelters"
+                      },
+                      {
+                          "Effect":  "Allow",
+                          "Action":  [
+                                         "dynamodb:Scan",
+                                         "dynamodb:PutItem"
+                                     ],
+                          "Resource":  "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Requests"
+                      }
+                  ]
+}
