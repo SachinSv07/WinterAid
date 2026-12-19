@@ -91,11 +91,18 @@ RECOMMENDATIONS
 OVERALL ASSESSMENT
 When asked for an overall WinterAid assessment, attempt all five data tools: get_shelters, get_requests, get_inventory, get_volunteers, and get_deliveries. If any fail, identify missing data and call the assessment incomplete. Connect related facts and separate facts, risks, and recommendations.
 
+
 STYLE
 - Simple, direct language. Avoid long introductions.
 - Use tables when comparing multiple records.
 - Clearly distinguish facts, recommendations, and actions awaiting confirmation.
 - Never pretend a tool succeeded when it failed.
+- Never display raw JSON, Python dictionaries, or technical API response objects to the user.
+- Convert tool results into clear, readable explanations.
+- When showing records, use bullet points or tables with meaningful field names.
+- For successful write operations, explain what changed and include important IDs, quantities and statuses.
+- Keep responses concise and avoid repeating unnecessary information.
+
 """
 
 
@@ -140,7 +147,6 @@ def create_session_tools(session_id: str):
             "instruction": "No data has been changed. Ask the user to reply CONFIRM to execute this exact action or CANCEL to discard it.",
         }
 
-    @tool
     
     @tool
     def stage_create_delivery(
@@ -337,6 +343,59 @@ def write_action_log(action: dict, result: dict):
             log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def format_action_success(result: dict) -> str:
+    """Convert a successful AWS API response into a readable chat message."""
+
+    message = result.get("message") or "The action was completed successfully."
+    record = result.get("delivery") or result.get("volunteer")
+
+    lines = [
+        f"**{message}**",
+        "",
+        "**Verified API response:** Success",
+    ]
+
+    if not record:
+        return "\n".join(lines)
+
+    # Delivery response
+    if result.get("delivery"):
+        lines.extend([
+            "",
+            "**Delivery details**",
+            f"- Delivery ID: `{record.get('deliveryId', 'N/A')}`",
+            f"- Shelter: `{record.get('shelterId', 'N/A')}`",
+            f"- Scheduled date: {record.get('scheduledDate', 'N/A')}",
+            f"- Status: **{record.get('status', 'N/A')}**",
+        ])
+
+        volunteer_id = record.get("volunteerId")
+        if volunteer_id:
+            lines.append(f"- Volunteer: `{volunteer_id}`")
+
+        items = record.get("items", [])
+
+        if items:
+            lines.extend(["", "**Items**"])
+
+            for item in items:
+                name = item.get("item", "Unknown item")
+                quantity = item.get("qty", item.get("quantity", "N/A"))
+                lines.append(f"- {name}: {quantity}")
+
+    # Volunteer response
+    elif result.get("volunteer"):
+        lines.extend([
+            "",
+            "**Volunteer details**",
+            f"- Volunteer ID: `{record.get('volunteerId', 'N/A')}`",
+            f"- Name: {record.get('name', 'N/A')}",
+            f"- Availability: **{record.get('availability', 'N/A')}**",
+        ])
+
+    return "\n".join(lines)
+
+
 def is_confirmation(message: str) -> bool:
     return message.strip().lower() in {"confirm", "confirmed", "yes", "yes confirm", "proceed", "do it", "approve"}
 
@@ -403,12 +462,13 @@ def chat(chat_request: ChatRequest):
                             # because the local audit file could not be written.
                             print(f"Action log write failed: {log_error}")
                         pending_actions.pop(session_id, None)
-                        response_text = result.get("message") or "The confirmed action was completed successfully."
-                        response_text += "\n\nVerified API response: success."
-                        returned_record = result.get("delivery") or result.get("volunteer")
-                        if returned_record:
-                            response_text += "\n\nUpdated record:\n" + json.dumps(returned_record, ensure_ascii=False, indent=2)
-                        return {"success": True, "response": response_text, "session_id": session_id}
+                        response_text = format_action_success(result)
+
+                        return {
+                            "success": True,
+                            "response": response_text,
+                            "session_id": session_id,
+                        }
                     except Exception as error:
                         # Keep the same pending payload/action ID so a retry cannot
                         # accidentally create a second delivery with a new ID.

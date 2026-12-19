@@ -12,6 +12,9 @@ import {
   Building2,
   ClipboardList,
   Users,
+  Check,
+  X,
+  ShieldCheck,
 } from 'lucide-react'
 
 interface Message {
@@ -95,6 +98,14 @@ function loadSavedChat(): SavedChat {
   }
 }
 
+function hasPendingApproval(content: string) {
+  return (
+    /reply\s+CONFIRM/i.test(content) ||
+    /awaiting confirmation/i.test(content) ||
+    /no data has been changed/i.test(content)
+  )
+}
+
 function renderInline(text: string) {
   const parts = text.split(/(\*\*.*?\*\*|`.*?`)/g)
 
@@ -153,7 +164,10 @@ function FormattedMessage({ content }: { content: string }) {
             </thead>
             <tbody>
               {rows.slice(1).map((row, rowIndex) => (
-                <tr key={rowIndex} className="border-b border-gray-100 last:border-0">
+                <tr
+                  key={rowIndex}
+                  className="border-b border-gray-100 last:border-0"
+                >
                   {rows[0].map((_, colIndex) => (
                     <td
                       key={colIndex}
@@ -239,6 +253,16 @@ export default function Assistant() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  const [approvalPending, setApprovalPending] = useState(() => {
+    const lastAssistantMessage = [...initialChat.messages]
+      .reverse()
+      .find((message) => message.role === 'assistant')
+
+    return lastAssistantMessage
+      ? hasPendingApproval(lastAssistantMessage.content)
+      : false
+  })
+
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -261,18 +285,24 @@ export default function Assistant() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
-  const sendMessage = async (text?: string) => {
+  const sendMessage = async (
+    text?: string,
+    showUserMessage = true
+  ) => {
     const messageText = (text ?? input).trim()
 
     if (!messageText || loading) return
 
-    const userMessage: Message = {
-      id: Date.now(),
-      role: 'user',
-      content: messageText,
+    if (showUserMessage) {
+      const userMessage: Message = {
+        id: Date.now(),
+        role: 'user',
+        content: messageText,
+      }
+
+      setMessages((previous) => [...previous, userMessage])
     }
 
-    setMessages((previous) => [...previous, userMessage])
     setInput('')
     setError('')
     setLoading(true)
@@ -309,6 +339,8 @@ export default function Assistant() {
           content: data.response,
         },
       ])
+
+      setApprovalPending(hasPendingApproval(data.response))
     } catch (err) {
       const message =
         err instanceof Error
@@ -336,6 +368,7 @@ export default function Assistant() {
     setSessionId(newSessionId)
     setError('')
     setInput('')
+    setApprovalPending(false)
 
     localStorage.removeItem(STORAGE_KEY)
   }
@@ -462,7 +495,7 @@ export default function Assistant() {
 
                 <div className="flex items-center gap-2 rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-500">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Analysing WinterAid data...
+                  Processing WinterAid request...
                 </div>
               </div>
             )}
@@ -479,8 +512,61 @@ export default function Assistant() {
         )}
       </div>
 
-      {/* Input */}
+      {/* Input and Approval */}
       <div className="border-t border-gray-100 bg-white px-4 py-4 sm:px-6">
+
+        {/* Approval Panel */}
+        {approvalPending && (
+          <div className="mx-auto mb-3 max-w-3xl overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+
+            <div className="flex items-center gap-3 border-b border-gray-100 px-4 py-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50">
+                <ShieldCheck className="h-5 w-5 text-amber-600" />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-gray-900">
+                  Approval required
+                </p>
+                <p className="text-xs text-gray-500">
+                  Review the proposed action before proceeding.
+                </p>
+              </div>
+
+              <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-700">
+                Pending
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 p-3">
+              <button
+                type="button"
+                onClick={() => void sendMessage('CANCEL', false)}
+                disabled={loading}
+                className="flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void sendMessage('CONFIRM', false)}
+                disabled={loading}
+                className="flex items-center gap-2 rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {loading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Check className="h-4 w-4" />
+                )}
+                Confirm
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Chat Input */}
         <form
           onSubmit={handleSubmit}
           className="mx-auto flex max-w-3xl items-end gap-3 rounded-xl border border-gray-200 bg-gray-50 p-2 focus-within:border-gray-400"
