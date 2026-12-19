@@ -1,17 +1,23 @@
-
+import json
 import os
+import re
+import secrets
 import threading
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-
-from strands import Agent
+from strands import Agent, tool
 from strands.models.openai import OpenAIModel
 
 from tools import (
+    API_BASE_URL,
+    execute_api_action,
     get_shelters,
     get_requests,
     get_inventory,
@@ -23,52 +29,20 @@ from tools import (
 
 
 # ============================================================
-# ENVIRONMENT
+# ENVIRONMENT AND MODEL
 # ============================================================
 
 load_dotenv(Path(__file__).with_name(".env"))
-
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
 if not GROQ_API_KEY:
     raise RuntimeError("GROQ_API_KEY is missing from ai-agent/.env")
 
-
-# ============================================================
-# MODEL
-# ============================================================
-
 model = OpenAIModel(
-    client_args={
-        "api_key": GROQ_API_KEY,
-        "base_url": "https://api.groq.com/openai/v1",
-    },
+    client_args={"api_key": GROQ_API_KEY, "base_url": "https://api.groq.com/openai/v1"},
     model_id="openai/gpt-oss-20b",
-    params={
-        "temperature": 0.3,
-        "max_tokens": 2048,
-        "extra_body": {
-            "include_reasoning": False,
-            "reasoning_effort": "low",
-        },
-    },
+    params={"temperature": 0.3, "max_tokens": 2048, "extra_body": {"include_reasoning": False, "reasoning_effort": "low"}},
     stream=False,
 )
-
-
-# ============================================================
-# TOOLS
-# ============================================================
-
-AGENT_TOOLS = [
-    get_shelters,
-    get_requests,
-    get_inventory,
-    get_volunteers,
-    get_deliveries,
-    generate_allocation_recommendations,
-    recommend_volunteers,
-]
 
 
 # ============================================================
@@ -76,148 +50,260 @@ AGENT_TOOLS = [
 # ============================================================
 
 SYSTEM_PROMPT = """
-You are WinterAid, an AI coordination assistant for winter-relief
-operations.
+You are WinterAid, an AI coordination assistant for winter-relief operations.
 
-Your responsibility is to help coordinators understand operational
-data, identify problems, and make informed decisions.
+CONVERSATION
+- Understand the user's intent. If essential information is missing or ambiguous, ask one short, specific question.
+- Do not ask for information that can be determined from operational data.
+- Remember the original request when the user answers a clarification.
+- A tool failure is not a clarification problem. Explain the failure instead.
 
-CONVERSATION AND CLARIFICATION
+DATA AND SAFETY
+- Use tools for current operational information. Never invent records, names, quantities, dates, statuses, or conclusions.
+- You may read operational data and generate recommendations.
+- You cannot directly change AWS data. For any write operation, use the relevant stage tool.
+- A stage tool only prepares a proposed action. It does not execute it.
+- After staging, clearly show what will change and tell the user to reply CONFIRM to execute or CANCEL to discard it.
+- Never say a change is complete before the confirmation handler reports success.
+- Never treat a recommendation as an approved action.
+- Do not ask the user to type confirmation in the same message as the original request.
 
-1. Understand the user's intent before responding.
-2. If a request is clear, proceed without asking unnecessary questions.
-3. If essential information is missing or the request has multiple
-   reasonable interpretations, ask a short, specific follow-up question.
-4. Ask only for information that is necessary to complete the request.
-5. Do not ask the user to clarify something that can be determined
-   from available operational data.
-6. Ask one clarification question at a time.
-7. When asking a clarification question, wait for the user's answer
-   before proceeding.
-8. Remember the original request when the user answers a follow-up.
-   Combine the clarification with the earlier request.
-9. Do not restart the conversation or treat the clarification as
-   an unrelated request.
-10. If the user changes the subject, handle the new request normally.
-
-IMPORTANT:
-A tool failure is NOT a clarification problem.
-If a tool fails, explain that the data could not be retrieved.
-Do not ask the user to rephrase a request because a tool failed.
-
-GENERAL RULES
-
-1. Use available tools whenever current operational data is required.
-2. Never invent data, quantities, names, statuses, dates, or conclusions.
-3. Base operational claims on actual tool results.
-4. Answer clearly, concisely, and in simple language.
-5. Never claim an operation was performed when it was only recommended.
-6. You are currently READ-ONLY. Never modify operational data.
+AVAILABLE WRITE OPERATIONS
+- Create a delivery with a shelter, scheduled date, item quantities, and optional request IDs / volunteer.
+- Assign or reassign a volunteer to a delivery.
+- Update a delivery status.
+- Update a volunteer's availability.
+- Do not claim to update requests or inventory independently. Creating a delivery uses the existing backend transaction to reserve stock and update linked requests where applicable.
+- When preparing delivery items, use the exact item names and quantities. The staging tool accepts item/qty or name/quantity, but always prepares the AWS payload using item/qty.
 
 DATA INTERPRETATION
-
-1. Inventory:
-   - Available means stock currently available.
-   - Allocated means stock assigned but not necessarily delivered.
-   - Delivered means stock already delivered.
-   - Compare available quantity with the item's low-stock threshold.
-   - A low-stock threshold is a warning level, not the quantity required.
-
-2. Requests:
-   - Distinguish Pending, Under Review, Approved, and Fulfilled.
-   - Approved does not mean Fulfilled.
-   - Compare qtyFulfilled with qtyRequested when assessing fulfillment.
-   - Consider outstanding quantities when identifying unmet needs.
-
-3. Shelters:
-   - Distinguish active and closed shelters.
-   - Consider shelter priority when identifying urgent needs.
-   - Never claim a shelter is adequately staffed unless the available
-     data explicitly establishes that.
-
-4. Volunteers:
-   - Check availability before recommending a volunteer.
-   - Consider existing active assignments.
-   - Do not recommend unavailable volunteers.
-   - Do not claim a volunteer is geographically suitable unless
-     location information supports that conclusion.
-
-5. Deliveries:
-   - Distinguish Awaiting Assignment, Assigned, Completed, and Cancelled.
-   - Do not assume an assigned delivery is completed.
-   - Do not claim a delivery is scheduled for today unless its date
-     confirms that.
+- Inventory: available is stock currently available; allocated is reserved but not necessarily delivered; delivered is already delivered. Compare available with low-stock threshold.
+- Requests: Approved does not mean Fulfilled. Compare qtyFulfilled with qtyRequested and consider outstanding quantities.
+- Shelters: distinguish active and closed shelters; consider priority.
+- Volunteers: check availability and active assignments. Do not claim geographic suitability without location data.
+- Deliveries: distinguish Awaiting Assignment, Assigned, In Progress, Completed, and Delayed. Do not assume assigned means completed.
 
 RECOMMENDATIONS
+- Use generate_allocation_recommendations for allocation suggestions.
+- Use recommend_volunteers for volunteer suggestions.
+- Explain evidence and limitations. These tools are read-only.
 
-1. Use generate_allocation_recommendations for allocation suggestions.
-2. Use recommend_volunteers for volunteer suggestions.
-3. Explain the evidence behind recommendations.
-4. Never treat a recommendation as an approved action.
-5. Do not suggest reallocating already allocated stock as though
-   it were freely available.
-6. Clearly identify when information is insufficient to make
-   a reliable recommendation.
+OVERALL ASSESSMENT
+When asked for an overall WinterAid assessment, attempt all five data tools: get_shelters, get_requests, get_inventory, get_volunteers, and get_deliveries. If any fail, identify missing data and call the assessment incomplete. Connect related facts and separate facts, risks, and recommendations.
 
-OVERALL WINTERAID ASSESSMENT
-
-When the user requests an overall WinterAid assessment:
-
-You MUST call all five data retrieval tools:
-
-1. get_shelters
-2. get_requests
-3. get_inventory
-4. get_volunteers
-5. get_deliveries
-
-Do not produce the assessment until all five tools have been attempted.
-
-After retrieving the data:
-
-- Identify active and closed shelters.
-- Assess outstanding and high-priority requests.
-- Identify inventory items below their low-stock thresholds.
-- Assess volunteer availability and existing assignments.
-- Identify deliveries awaiting assignment, assigned, and completed.
-- Connect related information across the five datasets.
-- Highlight operational risks supported by actual data.
-- Separate confirmed facts, potential risks, and recommendations.
-
-If one or more tools fail:
-- Clearly identify which data could not be retrieved.
-- Do not invent or estimate missing information.
-- Explain that the assessment is incomplete.
-
-RESPONSE STYLE
-
-- Use simple, direct language.
+STYLE
+- Simple, direct language. Avoid long introductions.
 - Use tables when comparing multiple records.
-- Avoid unnecessary introductions.
-- Keep clarification questions short.
-- Do not repeat the entire conversation.
-- Clearly distinguish facts from recommendations.
-
-TOOL FAILURE
-
-If a tool fails, do not pretend it succeeded.
-Explain the limitation in user-friendly language.
-Never present incomplete information as a complete assessment.
+- Clearly distinguish facts, recommendations, and actions awaiting confirmation.
+- Never pretend a tool succeeded when it failed.
 """
 
 
 # ============================================================
-# CONVERSATION SESSIONS
+# SESSION STATE
 # ============================================================
-
-# Each session gets its own Agent instance.
-# This allows the agent to remember previous messages and
-# clarification answers within that session.
 
 agents = {}
 session_locks = {}
-
+pending_actions = {}
 sessions_lock = threading.Lock()
+PENDING_ACTION_TTL_SECONDS = 300
+ACTION_LOG_PATH = Path(__file__).with_name("action_log.jsonl")
+action_log_lock = threading.Lock()
+
+
+def get_session_lock(session_id: str):
+    with sessions_lock:
+        if session_id not in session_locks:
+            session_locks[session_id] = threading.Lock()
+        return session_locks[session_id]
+
+
+def create_session_tools(session_id: str):
+    """These tools stage proposals only. They never call the AWS API."""
+
+    def save_pending_action(action_type: str, method: str, endpoint: str, payload: dict, summary: str):
+        action = {
+            "action_id": secrets.token_urlsafe(9),
+            "action_type": action_type,
+            "method": method,
+            "endpoint": endpoint,
+            "payload": payload,
+            "summary": summary,
+            "created_at": time.time(),
+        }
+        pending_actions[session_id] = action
+        return {
+            "status": "AWAITING_CONFIRMATION",
+            "action_id": action["action_id"],
+            "proposed_action": summary,
+            "instruction": "No data has been changed. Ask the user to reply CONFIRM to execute this exact action or CANCEL to discard it.",
+        }
+
+    @tool
+    
+    @tool
+    def stage_create_delivery(
+        shelter_id: str,
+        scheduled_date: str,
+        items_json: str,
+        request_ids: str = "",
+        volunteer_id: str = "",
+    ) -> dict:
+        """
+        Prepare a delivery for user confirmation.
+        items_json must be a JSON array containing item and qty.
+        Example: [{"item":"Blankets","qty":5}].
+        This tool does not create the delivery.
+        """
+        shelter_id = shelter_id.strip()
+        scheduled_date = scheduled_date.strip()
+
+        if not shelter_id or not scheduled_date:
+            return {"error": "shelter_id and scheduled_date are required."}
+
+        try:
+            datetime.strptime(scheduled_date, "%Y-%m-%d")
+            items = json.loads(items_json)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return {
+                "error": "items_json must be a valid JSON array and scheduled_date must be a real date."
+            }
+
+        if not isinstance(items, list) or not items:
+            return {"error": "At least one delivery item is required."}
+
+        allowed_items = {
+            "Blankets",
+            "Winter Jackets",
+            "Food Kits",
+            "Medical Kits",
+            "Sleeping Bags",
+        }
+
+        clean_items = []
+        seen_items = set()
+
+        for entry in items:
+            if not isinstance(entry, dict):
+                return {"error": "Each item must be an object containing item and qty."}
+
+            # Accept both naming formats from the model.
+            item = str(entry.get("item") or entry.get("name") or "").strip()
+            quantity = entry.get("qty", entry.get("quantity"))
+
+            if not item:
+                return {"error": "Each item must have an item name."}
+
+            if item not in allowed_items:
+                return {
+                    "error": f"Invalid item '{item}'. Allowed items: {', '.join(sorted(allowed_items))}"
+                }
+
+            if (
+                isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity <= 0
+            ):
+                return {
+                    "error": f"Quantity for {item} must be a positive whole number."
+                }
+
+            if item in seen_items:
+                return {
+                    "error": f"Duplicate item '{item}'. Combine its quantity into one entry."
+                }
+
+            seen_items.add(item)
+
+            # Always use the exact field names expected by AWS Lambda.
+            clean_items.append({
+                "item": item,
+                "qty": quantity,
+            })
+
+        clean_request_ids = [
+            value.strip()
+            for value in request_ids.split(",")
+            if value.strip()
+        ]
+
+        delivery_id = "DEL-AI-" + uuid.uuid4().hex[:12].upper()
+
+        payload = {
+            "deliveryId": delivery_id,
+            "shelterId": shelter_id,
+            "scheduledDate": scheduled_date,
+            "items": clean_items,
+        }
+
+        if clean_request_ids:
+            payload["requestIds"] = clean_request_ids
+
+        if volunteer_id.strip():
+            payload["volunteerId"] = volunteer_id.strip()
+
+        item_summary = ", ".join(
+            f"{x['qty']} {x['item']}" for x in clean_items
+        )
+
+        summary = (
+            f"Create delivery {delivery_id} for shelter "
+            f"{shelter_id} on {scheduled_date}: {item_summary}."
+        )
+
+        if clean_request_ids:
+            summary += " Link requests: " + ", ".join(clean_request_ids) + "."
+
+        if volunteer_id.strip():
+            summary += f" Assign volunteer {volunteer_id.strip()}."
+
+        return save_pending_action(
+            "create_delivery",
+            "POST",
+            "deliveries",
+            payload,
+            summary,
+        )
+
+    @tool
+    def stage_update_delivery(delivery_id: str, volunteer_id: str = "", status: str = "") -> dict:
+        """Prepare a delivery volunteer assignment/reassignment and/or status update for confirmation. This tool does not modify the delivery."""
+        delivery_id = delivery_id.strip()
+        volunteer_id = volunteer_id.strip()
+        status = status.strip()
+        allowed_statuses = {"Awaiting Assignment", "Assigned", "In Progress", "Completed", "Delayed"}
+        if not delivery_id:
+            return {"error": "delivery_id is required."}
+        if not volunteer_id and not status:
+            return {"error": "Provide volunteer_id, status, or both."}
+        if status and status not in allowed_statuses:
+            return {"error": "status must be one of: " + ", ".join(sorted(allowed_statuses))}
+        payload = {"deliveryId": delivery_id}
+        details = []
+        if volunteer_id:
+            payload["volunteerId"] = volunteer_id
+            details.append(f"assign/reassign volunteer {volunteer_id}")
+        if status:
+            payload["status"] = status
+            details.append(f"set status to {status}")
+        summary = f"Update delivery {delivery_id}: " + " and ".join(details) + "."
+        return save_pending_action("update_delivery", "PATCH", "deliveries", payload, summary)
+
+    @tool
+    def stage_update_volunteer_availability(volunteer_id: str, availability: str) -> dict:
+        """Prepare a volunteer availability change for confirmation. availability must be Available or Unavailable. This tool does not modify the volunteer."""
+        volunteer_id = volunteer_id.strip()
+        availability = availability.strip()
+        if not volunteer_id:
+            return {"error": "volunteer_id is required."}
+        if availability not in {"Available", "Unavailable"}:
+            return {"error": "availability must be Available or Unavailable."}
+        payload = {"volunteerId": volunteer_id, "availability": availability}
+        summary = f"Set volunteer {volunteer_id} availability to {availability}."
+        return save_pending_action("update_volunteer_availability", "PATCH", "volunteers", payload, summary)
+
+    return [stage_create_delivery, stage_update_delivery, stage_update_volunteer_availability]
 
 
 def get_session_agent(session_id: str):
@@ -225,98 +311,126 @@ def get_session_agent(session_id: str):
         if session_id not in agents:
             agents[session_id] = Agent(
                 model=model,
-                tools=AGENT_TOOLS,
+                tools=[
+                    get_shelters, get_requests, get_inventory, get_volunteers,
+                    get_deliveries, generate_allocation_recommendations,
+                    recommend_volunteers, *create_session_tools(session_id),
+                ],
                 system_prompt=SYSTEM_PROMPT,
             )
-            session_locks[session_id] = threading.Lock()
+        return agents[session_id]
 
-        return agents[session_id], session_locks[session_id]
+
+def write_action_log(action: dict, result: dict):
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "action_id": action["action_id"],
+        "action_type": action["action_type"],
+        "method": action["method"],
+        "endpoint": action["endpoint"],
+        "summary": action["summary"],
+        "success": True,
+        "api_message": result.get("message"),
+    }
+    with action_log_lock:
+        with ACTION_LOG_PATH.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def is_confirmation(message: str) -> bool:
+    return message.strip().lower() in {"confirm", "confirmed", "yes", "yes confirm", "proceed", "do it", "approve"}
+
+
+def is_cancellation(message: str) -> bool:
+    return message.strip().lower() in {"cancel", "cancel it", "no", "don't", "dont", "discard"}
 
 
 # ============================================================
 # FASTAPI
 # ============================================================
 
-app = FastAPI(
-    title="WinterAid AI Agent",
-    description="AI coordination assistant for WinterAid",
-    version="1.1.0",
-)
-
+app = FastAPI(title="WinterAid AI Agent", description="AI coordination assistant for WinterAid", version="1.2.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
 
 
-# ============================================================
-# REQUEST MODEL
-# ============================================================
-
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1)
     session_id: str = Field(default="default", min_length=1, max_length=100)
 
 
-# ============================================================
-# ROUTES
-# ============================================================
-
 @app.get("/")
 def health_check():
-    return {
-        "success": True,
-        "message": "WinterAid AI Agent is running",
-    }
+    return {"success": True, "message": "WinterAid AI Agent is running", "version": "1.2.0"}
 
 
 @app.post("/chat")
 def chat(chat_request: ChatRequest):
-
     message = chat_request.message.strip()
-
+    session_id = chat_request.session_id
     if not message:
-        raise HTTPException(
-            status_code=400,
-            detail="Message cannot be empty",
-        )
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
 
+    session_lock = get_session_lock(session_id)
     try:
-        current_agent, session_lock = get_session_agent(
-            chat_request.session_id
-        )
-
-        # Prevent simultaneous requests from modifying
-        # the same conversation at the same time.
         with session_lock:
+            pending = pending_actions.get(session_id)
+            if pending and time.time() - pending["created_at"] > PENDING_ACTION_TTL_SECONDS:
+                pending_actions.pop(session_id, None)
+                pending = None
+                expired_notice = "The pending action expired after five minutes. Nothing was changed. Please ask me to prepare it again if you still want to proceed."
+                if is_confirmation(message):
+                    return {"success": True, "response": expired_notice, "session_id": session_id}
+
+            pending = pending_actions.get(session_id)
+            if pending:
+                if is_cancellation(message):
+                    pending_actions.pop(session_id, None)
+                    return {"success": True, "response": "Cancelled. No changes were made to WinterAid data.", "session_id": session_id}
+                if is_confirmation(message):
+                    action = pending
+                    try:
+                        result = execute_api_action(action["method"], action["endpoint"], action["payload"])
+                        try:
+                            write_action_log(action, result)
+                        except OSError as log_error:
+                            # Do not report a committed AWS action as failed just
+                            # because the local audit file could not be written.
+                            print(f"Action log write failed: {log_error}")
+                        pending_actions.pop(session_id, None)
+                        response_text = result.get("message") or "The confirmed action was completed successfully."
+                        response_text += "\n\nVerified API response: success."
+                        returned_record = result.get("delivery") or result.get("volunteer")
+                        if returned_record:
+                            response_text += "\n\nUpdated record:\n" + json.dumps(returned_record, ensure_ascii=False, indent=2)
+                        return {"success": True, "response": response_text, "session_id": session_id}
+                    except Exception as error:
+                        # Keep the same pending payload/action ID so a retry cannot
+                        # accidentally create a second delivery with a new ID.
+                        raise HTTPException(status_code=502, detail=f"The action was not confirmed as successful: {error}")
+                return {
+                    "success": True,
+                    "response": "There is already an action awaiting confirmation:\n\n" + pending["summary"] + "\n\nReply CONFIRM to execute this exact action, or CANCEL to discard it. Your new request has not been processed.",
+                    "session_id": session_id,
+                }
+
+            current_agent = get_session_agent(session_id)
             result = current_agent(message)
+            response_text = str(result).strip()
+            if not response_text:
+                raise RuntimeError("Agent returned an empty response.")
+            return {"success": True, "response": response_text, "session_id": session_id}
 
-        response_text = str(result).strip()
-
-        if not response_text:
-            raise RuntimeError("Agent returned an empty response.")
-
-        return {
-            "success": True,
-            "response": response_text,
-            "session_id": chat_request.session_id,
-        }
-
+    except HTTPException:
+        raise
     except Exception as error:
-        print(
-            f"Agent error for session {chat_request.session_id}: "
-            f"{type(error).__name__}: {error}"
-        )
-
+        print(f"Agent error for session {session_id}: {type(error).__name__}: {error}")
         raise HTTPException(
             status_code=500,
-            detail="WinterAid could not complete this request. "
-                   "Please try again. If the problem continues, "
-                   "check the agent server logs.",
+            detail="WinterAid could not complete this request. Please try again. If the problem continues, check the agent server logs.",
         )
