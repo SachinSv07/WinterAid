@@ -1,3 +1,4 @@
+
 import json
 import httpx
 
@@ -42,8 +43,6 @@ def execute_api_action(method: str, endpoint: str, payload: dict) -> dict:
             raise RuntimeError(f"WinterAid API rejected the action (HTTP {response.status_code}): {detail}")
         return data
     except httpx.HTTPError as error:
-        # The caller retains the same delivery ID on retry. This avoids creating
-        # a second delivery if the API committed but the response was lost.
         raise RuntimeError(f"Could not confirm the API result: {error}. Check the delivery before retrying.") from error
 
 
@@ -101,6 +100,23 @@ def get_deliveries() -> list:
         "volunteerId": item.get("volunteerId"), "items": item.get("items", []),
         "requestIds": item.get("requestIds", []), "scheduledDate": item.get("scheduledDate"),
         "status": item.get("status"),
+    } for item in records]
+
+
+@tool
+def get_alerts() -> list:
+    """Get WinterAid monitoring alerts, including severity, alert type, related record, message, and resolution status. Use this to identify critical risks, low inventory, overdue deliveries, and unassigned deliveries."""
+    records = fetch_data("alerts", "alerts")
+    return [{
+        "alertId": item.get("alertId"),
+        "alertType": item.get("alertType"),
+        "severity": item.get("severity"),
+        "relatedRecordId": item.get("relatedRecordId"),
+        "message": item.get("message"),
+        "status": item.get("status"),
+        "createdAt": item.get("createdAt"),
+        "updatedAt": item.get("updatedAt"),
+        "resolvedAt": item.get("resolvedAt"),
     } for item in records]
 
 

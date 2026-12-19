@@ -1,0 +1,5 @@
+{
+  "Arn": "arn:aws:lambda:ap-southeast-2:258154770708:function:winteraid-monitoring",
+  "RoleArn": "arn:aws:iam::258154770708:role/WinterAidSchedulerRole",
+  "Input": "{}"
+}

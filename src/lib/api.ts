@@ -511,3 +511,37 @@ export async function updateVolunteerAvailability(
 
   return normalizeVolunteer(data.volunteer)
 }
+
+// ============================================================
+// ALERTS API
+// ============================================================
+
+export interface WinterAidAlert {
+  alertId: string
+  alertType: string
+  severity: 'Critical' | 'High' | 'Medium' | 'Low'
+  relatedRecordId?: string
+  message: string
+  status: 'Active' | 'Resolved'
+  createdAt: string
+  updatedAt?: string
+  resolvedAt?: string
+}
+
+interface AlertsResponse {
+  success: boolean
+  count: number
+  activeCount: number
+  alerts: WinterAidAlert[]
+}
+
+export async function getAlerts(): Promise<WinterAidAlert[]> {
+  const response = await fetch(`${getApiUrl()}/alerts`)
+  const data = await parseResponse<AlertsResponse>(response)
+
+  if (!Array.isArray(data.alerts)) {
+    throw new Error('Invalid alerts response from AWS')
+  }
+
+  return data.alerts
+}

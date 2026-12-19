@@ -1,3 +1,4 @@
+
 import json
 import boto3
 import uuid
@@ -23,6 +24,7 @@ donations_table = dynamodb.Table("WinterAid_Donations")
 inventory_table = dynamodb.Table("WinterAid_Inventory")
 volunteers_table = dynamodb.Table("WinterAid_Volunteers")
 deliveries_table = dynamodb.Table("WinterAid_Deliveries")
+alerts_table = dynamodb.Table("WinterAid_Alerts")
 
 
 # ============================================================
@@ -896,7 +898,6 @@ def get_deliveries():
 # DELIVERIES - CREATE
 # ============================================================
 
-
 def create_delivery(event):
     try:
         data = parse_body(event)
@@ -1238,6 +1239,7 @@ def create_delivery(event):
             "success": False,
             "error": "An unexpected error occurred"
         })
+
 
 # ============================================================
 # DELIVERIES - UPDATE
@@ -1651,9 +1653,45 @@ def update_delivery(event):
 
 
 # ============================================================
-# MAIN ROUTER
+# ALERTS - GET
 # ============================================================
 
+def get_alerts():
+    alerts = get_all_items(alerts_table)
+
+    severity_order = {
+        "Critical": 0,
+        "High": 1,
+        "Medium": 2,
+        "Low": 3
+    }
+
+    # Active alerts first, then resolved alerts.
+    # Within each group, sort by severity and creation time.
+    alerts.sort(
+        key=lambda alert: (
+            alert.get("status") != "Active",
+            severity_order.get(alert.get("severity"), 4),
+            alert.get("createdAt", "")
+        )
+    )
+
+    active_count = sum(
+        1 for alert in alerts
+        if alert.get("status") == "Active"
+    )
+
+    return response(200, {
+        "success": True,
+        "count": len(alerts),
+        "activeCount": active_count,
+        "alerts": alerts
+    })
+
+
+# ============================================================
+# MAIN ROUTER
+# ============================================================
 
 def lambda_handler(event, context):
     try:
@@ -1702,6 +1740,10 @@ def lambda_handler(event, context):
                 return create_delivery(event)
             if method == "PATCH":
                 return update_delivery(event)
+
+        elif path == "/alerts":
+            if method == "GET":
+                return get_alerts()
 
         return response(404, {
             "success": False,
