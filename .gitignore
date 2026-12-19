@@ -8,3 +8,4 @@ backend/shelters/function.zip
 agent-venv/
 __pycache__/
 *.pyc
+ai-agent/action_log.jsonl
