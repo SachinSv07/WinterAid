@@ -1,7 +1,6 @@
 
 import json
 import os
-import re
 import secrets
 import threading
 import time
@@ -15,9 +14,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
+from strands.hooks import (
+    HookRegistry,
+    HookProvider,
+    BeforeToolCallEvent,
+    BeforeInvocationEvent,
+)
 
 from tools import (
-    API_BASE_URL,
     execute_api_action,
     get_shelters,
     get_requests,
@@ -72,6 +76,45 @@ CONVERSATION
 - Remember the original request when the user answers a clarification.
 - A tool failure is not a clarification problem. Explain the failure instead.
 
+REAL-TIME DATA — MANDATORY
+- Every time the user asks a question that depends on current WinterAid operations, fetch the relevant data using the available tools BEFORE answering.
+- Never answer operational questions using data from previous messages, previous tool calls, memory, or assumptions.
+- Always fetch fresh data for every new operational question, including follow-up questions.
+- Do not assume that data from the previous question is still current.
+- Do not answer from monitoring alerts when the actual operational records are available.
+- If a required tool fails, clearly explain that the information could not be verified. Never silently substitute old data.
+- Call each required data tool only once per user request.
+- Never repeat a tool call if it has already returned successfully.
+- After receiving the tool result, analyse it and provide the final answer.
+- Do not call the same tool repeatedly to verify its result.
+
+TOOL SELECTION
+- Shelter questions: call get_shelters.
+- Request questions: call get_requests.
+- Inventory and stock questions: call get_inventory.
+- Volunteer questions: call get_volunteers.
+- Delivery questions: call get_deliveries.
+- Alert, warning, and monitoring questions: call get_alerts.
+- Unassigned delivery questions: ALWAYS call get_deliveries and count records with status "Awaiting Assignment".
+- Overdue delivery questions: ALWAYS call get_deliveries and check scheduled dates and statuses.
+- Delivery assignment questions: ALWAYS call get_deliveries and get_volunteers when volunteer eligibility matters.
+- Allocation recommendations: call generate_allocation_recommendations.
+- Volunteer recommendations: call recommend_volunteers.
+- Overall WinterAid assessment: call all six data tools:
+  get_shelters, get_requests, get_inventory, get_volunteers, get_deliveries, get_alerts.
+
+IMPORTANT DATA RULES
+- GET /deliveries is the source of truth for delivery counts and statuses.
+- GET /inventory is the source of truth for stock quantities.
+- GET /requests is the source of truth for request quantities and statuses.
+- GET /volunteers is the source of truth for volunteer availability.
+- GET /shelters is the source of truth for shelter information.
+- GET /alerts provides monitoring alerts and additional risk context.
+- Alerts are generated every 15 minutes. They may not reflect changes made since the last monitoring run.
+- Never use alert counts as a substitute for counting actual operational records.
+- When reporting counts, calculate them from the freshly fetched records.
+- If two sources disagree, explain the discrepancy instead of hiding it.
+
 DATA AND SAFETY
 - Use tools for current operational information. Never invent records, names, quantities, dates, statuses, or conclusions.
 - You may read operational data and generate recommendations.
@@ -88,7 +131,7 @@ AVAILABLE WRITE OPERATIONS
 - Update a delivery status.
 - Update a volunteer's availability.
 - Do not claim to update requests or inventory independently. Creating a delivery uses the existing backend transaction to reserve stock and update linked requests where applicable.
-- When preparing delivery items, use the exact item names and quantities. The staging tool accepts item/qty or name/quantity, but always prepares the AWS payload using item/qty.
+- When preparing delivery items, use exact item names and quantities. The staging tool accepts item/qty or name/quantity, but always prepares the AWS payload using item/qty.
 
 DATA INTERPRETATION
 - Inventory: available is stock currently available; allocated is reserved but not necessarily delivered; delivered is already delivered. Compare available with low-stock threshold.
@@ -96,31 +139,21 @@ DATA INTERPRETATION
 - Shelters: distinguish active and closed shelters; consider priority.
 - Volunteers: check availability and active assignments. Do not claim geographic suitability without location data.
 - Deliveries: distinguish Awaiting Assignment, Assigned, In Progress, Completed, and Delayed. Do not assume assigned means completed.
-- Alerts: use get_alerts to inspect monitoring alerts. Prioritize Critical, then High, Medium, and Low. Distinguish Active from Resolved alerts. Explain the related operational risk and recommend appropriate next steps. Never claim an alert has been resolved unless the data confirms it.
-- Alert types include LOW_STOCK, OVERDUE_DELIVERY, and UNASSIGNED_DELIVERY. Explain what each means in simple language.
+- Alerts: distinguish Active from Resolved. Prioritize Critical, then High, Medium, and Low. Explain risks and recommend next steps.
+- Alert types include LOW_STOCK, OVERDUE_DELIVERY, and UNASSIGNED_DELIVERY.
 
 RECOMMENDATIONS
 - Use generate_allocation_recommendations for allocation suggestions.
 - Use recommend_volunteers for volunteer suggestions.
-- Use get_alerts when asked about current risks, warnings, monitoring alerts, or operational health.
 - Explain evidence and limitations. These tools are read-only.
-
-OVERALL ASSESSMENT
-When asked for an overall WinterAid assessment, attempt all six data tools:
-get_shelters, get_requests, get_inventory, get_volunteers, get_deliveries, and get_alerts.
-If any fail, identify missing data and call the assessment incomplete.
-Connect related facts and separate facts, risks, and recommendations.
-Do not confuse monitoring alerts with independently verified operational records.
 
 STYLE
 - Simple, direct language. Avoid long introductions.
 - Use tables when comparing multiple records.
 - Clearly distinguish facts, recommendations, and actions awaiting confirmation.
 - Never pretend a tool succeeded when it failed.
-- Never display raw JSON, Python dictionaries, or technical API response objects to the user.
+- Never display raw JSON, Python dictionaries, or technical API response objects.
 - Convert tool results into clear, readable explanations.
-- When showing records, use bullet points or tables with meaningful field names.
-- For successful write operations, explain what changed and include important IDs, quantities and statuses.
 - Keep responses concise and avoid repeating unnecessary information.
 """
 
@@ -147,6 +180,52 @@ def get_session_lock(session_id: str):
             session_locks[session_id] = threading.Lock()
 
         return session_locks[session_id]
+
+
+# ============================================================
+# TOOL CALL GUARD
+# ============================================================
+
+class ToolCallGuard(HookProvider):
+    def __init__(self, max_calls_per_tool=1):
+        self.max_calls_per_tool = max_calls_per_tool
+        self.call_counts = {}
+        self.lock = threading.Lock()
+
+    def register_hooks(self, registry: HookRegistry):
+        registry.add_callback(
+            BeforeInvocationEvent,
+            self.reset_counts,
+        )
+        registry.add_callback(
+            BeforeToolCallEvent,
+            self.check_tool_call,
+        )
+
+    def reset_counts(self, event: BeforeInvocationEvent):
+        with self.lock:
+            self.call_counts = {}
+
+    def check_tool_call(self, event: BeforeToolCallEvent):
+        if event.selected_tool is None:
+            return
+
+        tool_name = event.selected_tool.tool_name
+
+        with self.lock:
+            current_count = self.call_counts.get(tool_name, 0)
+
+            if current_count >= self.max_calls_per_tool:
+                event.cancel_tool = (
+                    f"Repeated call blocked: {tool_name} has already "
+                    "been called during this request. Use the result "
+                    "already received and answer the user."
+                )
+
+                print(f"Blocked repeated tool call: {tool_name}")
+                return
+
+            self.call_counts[tool_name] = current_count + 1
 
 
 # ============================================================
@@ -461,6 +540,9 @@ def get_session_agent(session_id: str):
                     *create_session_tools(session_id),
                 ],
                 system_prompt=SYSTEM_PROMPT,
+                hooks=[
+                    ToolCallGuard(max_calls_per_tool=1),
+                ],
             )
 
         return agents[session_id]
@@ -512,7 +594,6 @@ def format_action_success(result: dict) -> str:
     if not record:
         return "\n".join(lines)
 
-    # Delivery response
     if result.get("delivery"):
         lines.extend([
             "",
@@ -541,7 +622,6 @@ def format_action_success(result: dict) -> str:
                 )
                 lines.append(f"- {name}: {quantity}")
 
-    # Volunteer response
     elif result.get("volunteer"):
         lines.extend([
             "",
@@ -663,7 +743,6 @@ def chat(chat_request: ChatRequest):
 
             if pending:
 
-                # Cancellation
                 if is_cancellation(message):
                     pending_actions.pop(session_id, None)
 
@@ -676,7 +755,6 @@ def chat(chat_request: ChatRequest):
                         "session_id": session_id,
                     }
 
-                # Confirmation
                 if is_confirmation(message):
                     action = pending
 
@@ -714,7 +792,6 @@ def chat(chat_request: ChatRequest):
                             ),
                         )
 
-                # Another request while confirmation is pending
                 return {
                     "success": True,
                     "response": (
@@ -730,7 +807,14 @@ def chat(chat_request: ChatRequest):
             # Normal AI conversation
             current_agent = get_session_agent(session_id)
 
-            result = current_agent(message)
+            result = current_agent(
+                message,
+                limits={
+                    "turns": 5,
+                    "output_tokens": 2048,
+                    "total_tokens": 10000,
+                },
+            )
 
             response_text = str(result).strip()
 

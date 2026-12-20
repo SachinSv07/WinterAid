@@ -3,6 +3,8 @@ import { relativeTime, shelterName, stockStatus, volunteerName } from '../../con
 import StatusBadge from '../../components/ui/StatusBadge'
 import ActivityIcon from '../../components/shared/ActivityIcon'
 import { StockBar, StockLegend } from '../../components/shared/StockBar'
+import { useCallback, useEffect, useState } from 'react'
+import { getActivity, type WinterAidActivity } from '../../lib/api'
 
 const Panel = ({ title, action, children }: { title: string; action?: { label: string; onClick: () => void }; children: React.ReactNode }) => (
   <section className="rounded-lg border border-gray-200 bg-white">
@@ -34,24 +36,89 @@ export function ResourceOverview() {
   )
 }
 
+
 export function RecentActivity() {
-  const { state, setPage } = useApp()
+  const { setPage } = useApp()
+  const [activities, setActivities] = useState<WinterAidActivity[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const loadActivity = useCallback(async () => {
+    try {
+      const data = await getActivity()
+
+      const sorted = [...data].sort(
+        (a, b) =>
+          new Date(b.timestamp).getTime() -
+          new Date(a.timestamp).getTime()
+      )
+
+      setActivities(sorted.slice(0, 6))
+      setError('')
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to load activity'
+      )
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    loadActivity()
+
+    const interval = window.setInterval(loadActivity, 60000)
+
+    return () => window.clearInterval(interval)
+  }, [loadActivity])
+
   return (
-    <Panel title="Recent Activity" action={{ label: 'View all', onClick: () => setPage('activity') }}>
-      <ul className="divide-y divide-gray-100">
-        {state.activity.slice(0, 6).map((a) => (
-          <li key={a.id} className="flex items-start gap-3 px-4 py-3">
-            <ActivityIcon type={a.type} />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm text-gray-800">{a.description}</p>
-              <p className="mt-0.5 text-xs text-gray-400">{a.actor} · {relativeTime(a.timestamp)}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
+    <Panel
+      title="Recent Activity"
+      action={{ label: 'View all', onClick: () => setPage('activity') }}
+    >
+      {loading ? (
+        <p className="px-4 py-8 text-center text-sm text-gray-500">
+          Loading recent activity...
+        </p>
+      ) : error ? (
+        <div className="px-4 py-6 text-center">
+          <p className="text-sm text-red-600">{error}</p>
+          <button
+            onClick={loadActivity}
+            className="mt-2 text-xs font-medium text-gray-600 underline"
+          >
+            Retry
+          </button>
+        </div>
+      ) : activities.length === 0 ? (
+        <p className="px-4 py-8 text-center text-sm text-gray-500">
+          No recent activity
+        </p>
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {activities.map((activity) => (
+            <li
+              key={activity.id}
+              className="flex items-start gap-3 px-4 py-3"
+            >
+              <ActivityIcon type={activity.type} />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm text-gray-800">
+                  {activity.description}
+                </p>
+                <p className="mt-0.5 text-xs text-gray-400">
+                  {activity.actor} · {relativeTime(activity.timestamp)}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </Panel>
   )
 }
+  
 
 export function DeliveryOverview() {
   const { state, setPage } = useApp()

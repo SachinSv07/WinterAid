@@ -7,6 +7,7 @@ import type {
   Delivery,
   Volunteer,
   Availability,
+  Activity,
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
@@ -545,3 +546,37 @@ export async function getAlerts(): Promise<WinterAidAlert[]> {
 
   return data.alerts
 }
+
+// ============================================================
+// ACTIVITY API
+// ============================================================
+
+export interface WinterAidActivity {
+  id: string
+  activityId?: string
+  timestamp: string
+  type: Activity['type']
+  actor: string
+  description: string
+  relatedRecordId?: string
+}
+
+interface ActivityResponse {
+  success: boolean
+  count: number
+  activities: WinterAidActivity[]
+}
+
+export async function getActivity(): Promise<WinterAidActivity[]> {
+  const response = await fetch(`${getApiUrl()}/activity`)
+  const data = await parseResponse<ActivityResponse>(response)
+
+  if (!Array.isArray(data.activities)) {
+    throw new Error('Invalid activity response from AWS')
+  }
+
+  return data.activities.map((activity) => ({
+    ...activity,
+    id: activity.activityId ?? activity.id,
+  }))
+} 

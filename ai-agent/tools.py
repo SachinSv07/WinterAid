@@ -11,7 +11,14 @@ API_BASE_URL = "https://rfozojdan3.execute-api.ap-southeast-2.amazonaws.com"
 def fetch_data(endpoint: str, collection: str) -> list:
     """Fetch records from the WinterAid AWS API."""
     try:
-        response = httpx.get(f"{API_BASE_URL}/{endpoint}", timeout=15.0)
+        response = httpx.get(
+            f"{API_BASE_URL}/{endpoint}",
+            headers={
+                "Cache-Control": "no-cache, no-store",
+                "Pragma": "no-cache",
+            },
+            timeout=15.0,
+        )
         response.raise_for_status()
         data = response.json()
         if not data.get("success"):

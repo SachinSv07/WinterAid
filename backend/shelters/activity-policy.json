@@ -1,0 +1,13 @@
+{
+    "Version":  "2012-10-17",
+    "Statement":  [
+                      {
+                          "Effect":  "Allow",
+                          "Resource":  "arn:aws:dynamodb:ap-southeast-2:258154770708:table/WinterAid_Activity",
+                          "Action":  [
+                                         "dynamodb:PutItem",
+                                         "dynamodb:Scan"
+                                     ]
+                      }
+                  ]
+}

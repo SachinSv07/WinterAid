@@ -25,6 +25,7 @@ inventory_table = dynamodb.Table("WinterAid_Inventory")
 volunteers_table = dynamodb.Table("WinterAid_Volunteers")
 deliveries_table = dynamodb.Table("WinterAid_Deliveries")
 alerts_table = dynamodb.Table("WinterAid_Alerts")
+activity_table = dynamodb.Table("WinterAid_Activity")
 
 
 # ============================================================
@@ -116,6 +117,35 @@ def valid_positive_integer(value):
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
+def record_activity(activity_type, actor, description, related_record_id=None):
+    """
+    Record a successful operation in the persistent DynamoDB activity log.
+
+    Activity logging is best-effort: a logging failure must not undo
+    or fail an operation that has already succeeded.
+    """
+    try:
+        activity_id = str(uuid.uuid4())
+        timestamp = now_iso()
+
+        activity = {
+            "activityId": activity_id,
+            "id": activity_id,
+            "type": activity_type,
+            "actor": actor or "System",
+            "description": description,
+            "timestamp": timestamp,
+        }
+
+        if related_record_id:
+            activity["relatedRecordId"] = related_record_id
+
+        activity_table.put_item(Item=activity)
+
+        print(f"Activity recorded: {description}")
+
+    except Exception as error:
+        print(f"Activity logging failed: {error}")
 
 def serialize_map(data):
     return {
@@ -208,6 +238,13 @@ def create_shelter(event):
         shelters_table.put_item(
             Item=shelter,
             ConditionExpression="attribute_not_exists(shelterId)"
+        )
+
+        record_activity(
+            "System",
+            "Coordinator",
+            f"Created shelter: {shelter['name']}",
+            shelter_id
         )
 
         return response(201, {
@@ -332,6 +369,14 @@ def create_request(event):
             ConditionExpression="attribute_not_exists(requestId)"
         )
 
+        record_activity(
+            "Request",
+            "Coordinator",
+            f"Created {priority} priority request for "
+            f"{request_item['qtyRequested']} {item}",
+            request_id
+        )
+
         return response(201, {
             "success": True,
             "message": "Request created successfully",
@@ -428,6 +473,8 @@ def create_donation(event):
                 "error": "Volunteer not found"
             })
 
+        volunteer_name = volunteer_result["Item"].get("name", volunteer_id)
+
         donation_id = f"D-{uuid.uuid4().hex[:8].upper()}"
 
         donation = {
@@ -445,6 +492,13 @@ def create_donation(event):
         donations_table.put_item(
             Item=donation,
             ConditionExpression="attribute_not_exists(donationId)"
+        )
+
+        record_activity(
+            "Donation",
+            volunteer_name,
+            f"Recorded donation of {donation['qty']} {item}",
+            donation_id
         )
 
         return response(201, {
@@ -563,6 +617,13 @@ def verify_donation(event):
 
         donation["verification"] = "Verified"
         donation["verifiedAt"] = verified_at
+
+        record_activity(
+            "Donation",
+            "Coordinator",
+            f"Verified donation of {quantity} {item}",
+            donation_id
+        )
 
         return response(200, {
             "success": True,
@@ -841,6 +902,13 @@ def update_volunteer_availability(event):
         updated_volunteer = updated_result.get("Item", {})
         updated_volunteer["id"] = (
             updated_volunteer.get("id") or volunteer_id
+        )
+
+        record_activity(
+            "Volunteer",
+            updated_volunteer.get("name", volunteer_id),
+            f"Changed availability to {availability}",
+            volunteer_id
         )
 
         return response(200, {
@@ -1199,6 +1267,13 @@ def create_delivery(event):
             TransactItems=transactions
         )
 
+        record_activity(
+            "Delivery",
+            "Coordinator",
+            f"Created delivery to {shelter_result['Item'].get('name', shelter_id)}",
+            delivery_id
+        )
+
         return response(201, {
             "success": True,
             "message": (
@@ -1504,6 +1579,18 @@ def update_delivery(event):
                 TransactItems=transactions
             )
 
+            completed_volunteer_result = volunteers_table.get_item(
+                Key={"volunteerId": new_volunteer}
+            )
+            completed_volunteer = completed_volunteer_result.get("Item", {})
+
+            record_activity(
+                "Delivery",
+                completed_volunteer.get("name", new_volunteer),
+                f"Completed delivery {delivery_id}",
+                delivery_id
+            )
+
             updated = deliveries_table.get_item(
                 Key={"deliveryId": delivery_id}
             )["Item"]
@@ -1609,6 +1696,34 @@ def update_delivery(event):
             TransactItems=transactions
         )
 
+        if new_volunteer != current_volunteer:
+            assigned_volunteer_result = volunteers_table.get_item(
+                Key={"volunteerId": new_volunteer}
+            )
+            assigned_volunteer = assigned_volunteer_result.get("Item", {})
+
+            record_activity(
+                "Delivery",
+                "Coordinator",
+                f"Assigned delivery {delivery_id} to "
+                f"{assigned_volunteer.get('name', new_volunteer)}",
+                delivery_id
+            )
+        elif new_status != current_status:
+            current_volunteer_result = volunteers_table.get_item(
+                Key={"volunteerId": current_volunteer}
+            ) if current_volunteer else {}
+            current_volunteer_record = current_volunteer_result.get("Item", {})
+            actor = current_volunteer_record.get("name", current_volunteer or "Coordinator")
+
+            record_activity(
+                "Delivery",
+                actor,
+                f"Updated delivery {delivery_id} status from "
+                f"{current_status} to {new_status}",
+                delivery_id
+            )
+
         updated = deliveries_table.get_item(
             Key={"deliveryId": delivery_id}
         )["Item"]
@@ -1688,6 +1803,28 @@ def get_alerts():
         "alerts": alerts
     })
 
+def get_activity():
+    try:
+        activities = get_all_items(activity_table)
+
+        activities.sort(
+            key=lambda activity: activity.get("timestamp", ""),
+            reverse=True
+        )
+
+        return response(200, {
+            "success": True,
+            "count": len(activities),
+            "activities": activities
+        })
+
+    except Exception as error:
+        print(f"Get activity error: {error}")
+
+        return response(500, {
+            "success": False,
+            "message": "Failed to fetch activity log"
+        })
 
 # ============================================================
 # MAIN ROUTER
@@ -1744,6 +1881,10 @@ def lambda_handler(event, context):
         elif path == "/alerts":
             if method == "GET":
                 return get_alerts()
+        
+        elif path == "/activity":
+            if method == "GET":
+                return get_activity()
 
         return response(404, {
             "success": False,
