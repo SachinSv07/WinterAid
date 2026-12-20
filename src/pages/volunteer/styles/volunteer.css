@@ -76,9 +76,9 @@
 /* buttons */
 .vp-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid transparent; font-weight: 600; transition: background-color .15s, border-color .15s; }
 .vp-btn-block { width: 100%; }
-.vp-btn-primary { background: var(--vp-ink); color: #fff; }
+.vp-btn-primary { background: var(--vp-ink); color: #fff !important; }
 .vp-btn-primary:hover:not(:disabled) { background: #111827; }
-.vp-btn-secondary { background: #fff; border-color: var(--vp-border); color: var(--vp-text); }
+.vp-btn-secondary { background: #fff; border-color: var(--vp-border); color: #1F2937 !important; }
 .vp-btn-secondary:hover:not(:disabled) { background: #F9F8F6; }
 .vp-btn-light { background: #fff; color: var(--vp-ink); }
 .vp-btn-light:hover:not(:disabled) { background: #F3F4F6; }
@@ -388,3 +388,4 @@
     display: none;
   }
 }
+

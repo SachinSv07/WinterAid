@@ -38,7 +38,7 @@ export default function ActionMenu({ items, label = 'Actions' }: Props) {
           {items.map((it) => (
             <button key={it.label} disabled={it.disabled}
               onClick={(e) => { e.stopPropagation(); setPos(null); it.onClick() }}
-              className="block w-full px-3 py-1.5 text-left text-sm text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-300">
+              className="block w-full bg-white px-3 py-1.5 text-left text-sm font-medium text-gray-900 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:text-gray-400">
               {it.label}
             </button>
           ))}
@@ -47,3 +47,4 @@ export default function ActionMenu({ items, label = 'Actions' }: Props) {
     </>
   )
 }
+

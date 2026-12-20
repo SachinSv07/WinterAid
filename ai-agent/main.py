@@ -1,4 +1,6 @@
-
+import re
+from datetime import datetime, timezone, timedelta
+from livekit import api
 import json
 import os
 import secrets
@@ -41,6 +43,10 @@ from tools import (
 load_dotenv(Path(__file__).with_name(".env"))
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+
+LIVEKIT_URL = os.getenv("LIVEKIT_URL")
+LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY")
+LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET")
 
 if not GROQ_API_KEY:
     raise RuntimeError("GROQ_API_KEY is missing from ai-agent/.env")
@@ -638,8 +644,17 @@ def format_action_success(result: dict) -> str:
 # CONFIRMATION AND CANCELLATION
 # ============================================================
 
+
+def normalize_command(message: str) -> str:
+    message = message.strip().lower()
+    message = re.sub(r"[^\w\s']", " ", message)
+    return " ".join(message.split())
+
+
 def is_confirmation(message: str) -> bool:
-    return message.strip().lower() in {
+    normalized = normalize_command(message)
+
+    return normalized in {
         "confirm",
         "confirmed",
         "yes",
@@ -647,18 +662,41 @@ def is_confirmation(message: str) -> bool:
         "proceed",
         "do it",
         "approve",
+        "go ahead",
+        "execute",
+        "yes proceed",
     }
 
 
 def is_cancellation(message: str) -> bool:
-    return message.strip().lower() in {
+    normalized = normalize_command(message)
+
+    cancellation_phrases = {
         "cancel",
         "cancel it",
         "no",
         "don't",
         "dont",
         "discard",
+        "stop",
+        "stop it",
+        "never mind",
+        "nevermind",
+        "don't do it",
+        "dont do it",
+        "do not do it",
+        "forget it",
+        "abort",
+        "no stop",
+        "okay stop",
+        "ok stop",
+        "okay cancel",
+        "ok cancel",
+        "please stop",
+        "please cancel",
     }
+
+    return normalized in cancellation_phrases
 
 
 # ============================================================
@@ -690,6 +728,59 @@ class ChatRequest(BaseModel):
         min_length=1,
         max_length=100,
     )
+
+class LiveKitTokenRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    coordinator: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/livekit/token")
+def create_livekit_token(request: LiveKitTokenRequest):
+    if request.coordinator != "coordinator":
+        raise HTTPException(
+            status_code=403,
+            detail="Coordinator access required."
+        )
+
+    if not all([LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET]):
+        raise HTTPException(
+            status_code=500,
+            detail="LiveKit configuration is missing."
+        )
+
+    room_name = request.session_id
+
+    room_config = api.RoomConfiguration(
+        agents=[
+            api.RoomAgentDispatch(
+                agent_name="winteraid-coordinator"
+            )
+        ]
+    )
+
+    token = (
+        api.AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+        .with_identity(f"coordinator-{uuid.uuid4().hex[:8]}")
+        .with_name("WinterAid Coordinator")
+        .with_ttl(timedelta(minutes=15))
+        .with_grants(
+            api.VideoGrants(
+                room_join=True,
+                room=room_name,
+                can_publish=True,
+                can_subscribe=True,
+            )
+        )
+        .with_room_config(room_config)
+        .to_jwt()
+    )
+
+    return {
+        "success": True,
+        "token": token,
+        "url": LIVEKIT_URL,
+        "room_name": room_name,
+    }
 
 
 @app.get("/")
@@ -792,15 +883,24 @@ def chat(chat_request: ChatRequest):
                             ),
                         )
 
+                normalized_message = normalize_command(message)
+
+                if normalized_message in {
+                    "thank you",
+                    "thanks",
+                    "thanks a lot",
+                    "thank you very much",
+                }:
+                    response_text = "You're welcome."
+                else:
+                    response_text = (
+                        "I still have an action waiting for confirmation. "
+                        "Say CONFIRM to proceed or CANCEL to discard it."
+                    )
+
                 return {
                     "success": True,
-                    "response": (
-                        "There is already an action awaiting confirmation:\n\n"
-                        + pending["summary"]
-                        + "\n\nReply CONFIRM to execute this exact action, "
-                        "or CANCEL to discard it. Your new request has not "
-                        "been processed."
-                    ),
+                    "response": response_text,
                     "session_id": session_id,
                 }
 

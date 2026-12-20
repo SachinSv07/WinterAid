@@ -15,7 +15,7 @@ const Card = ({ title, children }: { title: string; children: ReactNode }) => (
 export default function Settings() {
   const toast = useToast()
   const [org, setOrg] = useState({ name: 'WinterAid Relief Network', region: 'Chennai Metropolitan Region', email: 'ops@winteraid.org', phone: '+91 44 5550 0100' })
-  const [me, setMe] = useState({ name: 'Ananya Krishnan', role: 'Relief Coordinator', email: 'ananya@winteraid.org' })
+  const [me, setMe] = useState({ name: 'Sachin S V', role: 'Relief Coordinator', email: 'sachin@winteraid.org' })
   const [notif, setNotif] = useState({ urgent: true, delayed: true, lowStock: true, digest: false })
   const [prefs, setPrefs] = useState({ compact: false, landing: 'Overview', autoRefresh: true })
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -74,3 +74,4 @@ export default function Settings() {
     </>
   )
 }
+

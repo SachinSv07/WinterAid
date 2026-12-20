@@ -72,12 +72,14 @@ export default function Topbar({ onMenu }: { onMenu: () => void }) {
       </div>
 
       <div className="flex items-center gap-2.5 border-l border-gray-200 pl-3">
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-xs font-semibold text-white">AK</span>
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-900 text-xs font-semibold text-white">SS</span>
         <div className="hidden leading-tight sm:block">
-          <p className="text-sm font-medium text-gray-900">Ananya Krishnan</p>
+          <p className="text-sm font-medium text-gray-900">Sachin S V</p>
           <p className="text-xs text-gray-500">Relief Coordinator</p>
         </div>
       </div>
     </header>
   )
 }
+
+
