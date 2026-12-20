@@ -2,6 +2,7 @@
 import {
   createContext,
   useContext,
+  useCallback,
   useEffect,
   useMemo,
   useReducer,
@@ -145,14 +146,61 @@ interface Action {
 const reducer = (state: AppState, action: Action) =>
   action.rule(state, action.at).state
 
+const getPageFromUrl = (): PageKey => {
+  const path = window.location.pathname.replace(/^\/+|\/+$/g, '')
+
+  const validPages: PageKey[] = [
+    'overview',
+    'shelters',
+    'requests',
+    'inventory',
+    'allocation',
+    'assistant',
+    'volunteers',
+    'deliveries',
+    'activity',
+    'settings',
+  ]
+
+  if (!path) return 'overview'
+
+  return validPages.includes(path as PageKey)
+    ? (path as PageKey)
+    : 'overview'
+}
+
 export function AppProvider({
   children,
 }: {
   children: ReactNode
 }) {
   const [state, dispatch] = useReducer(reducer, initialState)
-  const [page, setPage] = useState<PageKey>('overview')
+  const [page, setPageState] = useState<PageKey>(getPageFromUrl)
   const toast = useToast()
+
+  const setPage = useCallback((nextPage: PageKey) => {
+    const nextUrl = nextPage === 'overview'
+      ? '/'
+      : `/${nextPage}`
+
+    if (window.location.pathname !== nextUrl) {
+      window.history.pushState({}, '', nextUrl)
+    }
+
+    setPageState(nextPage)
+  }, [])
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPageState(getPageFromUrl())
+    }
+
+    window.addEventListener('popstate', handlePopState)
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState)
+    }
+  }, [])
 
   const ref = useRef(state)
   ref.current = state
@@ -933,7 +981,7 @@ export function AppProvider({
       updateDeliveryStatus,
       setVolunteerAvailability,
     }
-  }, [state, page, toast])
+  }, [state, page, toast, setPage])
 
   return (
     <AppCtx.Provider value={value}>

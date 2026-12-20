@@ -16,6 +16,8 @@ import Deliveries from './pages/Deliveries'
 import ActivityLog from './pages/ActivityLog'
 import Settings from './pages/Settings'
 
+import VolunteerApp from './pages/volunteer/VolunteerApp'
+
 const pages: Record<PageKey, ComponentType> = {
   overview: Overview,
   shelters: Shelters,
@@ -29,7 +31,7 @@ const pages: Record<PageKey, ComponentType> = {
   settings: Settings,
 }
 
-export default function App() {
+function CoordinatorApp() {
   const { page } = useApp()
   const Page = pages[page]
 
@@ -38,4 +40,13 @@ export default function App() {
       <Page />
     </DashboardLayout>
   )
+}
+
+export default function App() {
+  const isVolunteerPortal =
+    window.location.pathname.startsWith('/volunteer')
+
+  return isVolunteerPortal
+    ? <VolunteerApp />
+    : <CoordinatorApp />
 }
