@@ -51,6 +51,7 @@ interface Ctx {
   volunteers: Volunteer[]
   me: Volunteer | undefined
   selectVolunteer: (id: string) => void
+  logout: () => void
   myDeliveries: Delivery[]
   shelterOf: (id: string) => Shelter | undefined
   reload: () => Promise<void>
@@ -91,11 +92,8 @@ const readDevId = () => {
   }
 }
 
-// Read volunteer navigation from the current URL.
 const getNavigationFromUrl = (): { tab: Tab; openId: string | null } => {
-  const parts = window.location.pathname
-    .split('/')
-    .filter(Boolean)
+  const parts = window.location.pathname.split('/').filter(Boolean)
 
   if (parts[0] !== 'volunteer') {
     return { tab: 'home', openId: null }
@@ -108,13 +106,7 @@ const getNavigationFromUrl = (): { tab: Tab; openId: string | null } => {
     }
   }
 
-  const validTabs: Tab[] = [
-    'home',
-    'deliveries',
-    'history',
-    'profile',
-  ]
-
+  const validTabs: Tab[] = ['home', 'deliveries', 'history', 'profile']
   const tab = parts[1] as Tab
 
   return {
@@ -139,9 +131,7 @@ export function VolunteerProvider({
   const [busy, setBusy] = useState(false)
 
   const [tab, setTabState] = useState<Tab>(initialNavigation.tab)
-  const [openId, setOpenId] = useState<string | null>(
-    initialNavigation.openId
-  )
+  const [openId, setOpenId] = useState<string | null>(initialNavigation.openId)
 
   const [issues, setIssues] = useState<DemoIssue[]>([])
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -208,8 +198,9 @@ export function VolunteerProvider({
     }
   }, [])
 
+  // Only select an explicitly logged-in volunteer.
   const me = useMemo(
-    () => volunteers.find((v) => v.id === meId) ?? volunteers[0],
+    () => volunteers.find((v) => v.id === meId),
     [volunteers, meId]
   )
 
@@ -223,7 +214,7 @@ export function VolunteerProvider({
     [shelters]
   )
 
-  // Navigate to a volunteer tab and update the URL.
+  // Navigate to a volunteer tab.
   const setTab = useCallback((t: Tab) => {
     const nextUrl = t === 'home'
       ? '/volunteer'
@@ -237,7 +228,7 @@ export function VolunteerProvider({
     setOpenId(null)
   }, [])
 
-  // Open or close delivery details and update the URL.
+  // Open or close delivery details.
   const openDelivery = useCallback((id: string | null) => {
     const nextUrl = id
       ? `/volunteer/deliveries/${encodeURIComponent(id)}`
@@ -251,7 +242,8 @@ export function VolunteerProvider({
     setOpenId(id)
   }, [])
 
-  const selectVolunteer = (id: string) => {
+  // Login using a validated volunteer ID.
+  const selectVolunteer = useCallback((id: string) => {
     setMeId(id)
     setOpenId(null)
     setTabState('home')
@@ -265,8 +257,24 @@ export function VolunteerProvider({
     } catch {
       // Ignore unavailable local storage.
     }
-  }
+  }, [])
 
+  // Logout and clear the saved volunteer session.
+  const logout = useCallback(() => {
+    setMeId(null)
+    setOpenId(null)
+    setTabState('home')
+
+    try {
+      localStorage.removeItem(DEV_KEY)
+    } catch {
+      // Ignore unavailable local storage.
+    }
+
+    window.history.pushState({}, '', '/volunteer')
+  }, [])
+
+  // Update volunteer availability.
   const setAvailability = async (a: Availability) => {
     if (!me || busy || me.availability === 'Assigned' || me.availability === a) {
       return
@@ -289,6 +297,7 @@ export function VolunteerProvider({
     }
   }
 
+  // Update delivery status.
   const updateStatus = async (
     deliveryId: string,
     to: DeliveryStatus
@@ -303,7 +312,6 @@ export function VolunteerProvider({
     setBusy(true)
 
     try {
-      // Only deliveryId + status are sent.
       const updated = await updateDelivery({
         deliveryId,
         status: to,
@@ -326,6 +334,7 @@ export function VolunteerProvider({
     }
   }
 
+  // Demo-only issue reporting.
   const submitDemoIssue = async (
     i: Omit<DemoIssue, 'id' | 'createdAt'>
   ) => {
@@ -347,6 +356,7 @@ export function VolunteerProvider({
     volunteers,
     me,
     selectVolunteer,
+    logout,
     myDeliveries,
     shelterOf,
     reload: () => load(false),

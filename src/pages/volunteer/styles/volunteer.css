@@ -207,3 +207,184 @@
   .vp-toasts { bottom: 20px; }
 }
 @media (prefers-reduced-motion: reduce) { .vp-root * { transition: none !important; animation: none !important; } }
+
+
+/* Volunteer login */
+.vp-login-wrapper {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f8fafc;
+}
+
+.vp-login-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 36px;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.06);
+}
+
+.vp-login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 36px;
+}
+
+.vp-login-icon {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 25px;
+}
+
+.vp-login-brand h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.vp-login-brand p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.vp-login-card h2 {
+  margin: 0 0 8px;
+  font-size: 25px;
+  color: #0f172a;
+}
+
+.vp-login-description {
+  margin: 0 0 26px;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.vp-login-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vp-login-card label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.vp-login-card input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  outline: none;
+  font-size: 14px;
+}
+
+.vp-login-card input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.vp-login-card form button {
+  margin-top: 8px;
+  padding: 12px;
+  border: 0;
+  border-radius: 9px;
+  background: #2563eb;
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vp-login-card form button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vp-login-error {
+  margin: 2px 0;
+  color: #dc2626;
+  font-size: 12px;
+}
+
+.vp-login-back {
+  display: block;
+  margin-top: 24px;
+  text-align: center;
+  color: #475569;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.vp-login-back:hover {
+  color: #2563eb;
+}
+
+.vp-login-note {
+  margin: 20px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+/* Volunteer logout */
+.vp-sidebar {
+  display: flex;
+  flex-direction: column;
+}
+
+.vp-logout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: auto;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  text-align: left;
+}
+
+.vp-logout:hover {
+  background: #f1f5f9;
+  color: #dc2626;
+}
+
+.vp-mobile-logout {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .vp-mobile-logout {
+    display: inline-flex;
+  }
+
+  .vp-logout {
+    display: none;
+  }
+}
