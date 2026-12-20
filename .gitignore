@@ -9,3 +9,20 @@ agent-venv/
 __pycache__/
 *.pyc
 ai-agent/action_log.jsonl
+
+# Generated AWS deployment packages
+lambda-package/
+monitor-lambda.zip
+backend/shelters/*.zip
+
+# Python cache
+**/__pycache__/
+*.py[cod]
+
+# Temporary test outputs
+monitor-output.json
+monitor-response.json
+response.json
+
+# Old backup files
+backend/shelters/lambda_function.backup.py
